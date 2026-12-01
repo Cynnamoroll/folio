@@ -13,6 +13,8 @@
 #include <QPointer>
 #include <memory>
 #include <functional>
+#include <atomic>
+#include <cerrno>
 #include <thread>
 #include <algorithm>
 #include <cmath>
@@ -39,6 +41,7 @@
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QUrl>
 #include <QtConcurrent>
 #include <QtTest>
@@ -97,6 +100,29 @@ static std::unique_ptr<QTemporaryDir> elsewhere()
     if (!dir->isValid() || FileOps::sameDrive(dir->path(), QDir::tempPath()))
         return {};
     return dir;
+}
+
+static std::unique_ptr<QTemporaryDir> timestampDestination()
+{
+    if (auto dir = elsewhere())
+        return dir;
+    auto dir = std::make_unique<QTemporaryDir>("/dev/shm/folio-mtime-XXXXXX");
+    if (!dir->isValid() || FileOps::sameDrive(dir->path(), QDir::tempPath()))
+        return {};
+    return dir;
+}
+
+// Only folio_tests links this wrapper. Fail one timestamp update in the
+// worker without depending on the filesystem rejecting it.
+static std::atomic<bool> refuseNextMtime = false;
+extern "C" int __real_futimens(int fd, const timespec times[2]);
+extern "C" int __wrap_futimens(int fd, const timespec times[2])
+{
+    if (refuseNextMtime.exchange(false)) {
+        errno = EPERM;
+        return -1;
+    }
+    return __real_futimens(fd, times);
 }
 
 // WCAG contrast, to check that the tooltip colors read on a palette.
@@ -2192,12 +2218,9 @@ private slots:
         QFETCH(bool, crossDrive);
         QFETCH(bool, move);
         QTemporaryDir from, same;
-        auto other = crossDrive ? elsewhere() : nullptr;
-        if (crossDrive && !other) {
-            other = std::make_unique<QTemporaryDir>("/dev/shm/folio-mtime-XXXXXX");
-            if (!other->isValid() || FileOps::sameDrive(from.path(), other->path()))
-                QSKIP("Needs a second drive.");
-        }
+        auto other = crossDrive ? timestampDestination() : nullptr;
+        if (crossDrive && !other)
+            QSKIP("Needs a second drive.");
         QVERIFY(from.isValid() && same.isValid());
         const QString folder = crossDrive ? other->path() : same.path();
         const QString path = from.filePath("notes.txt");
@@ -2211,8 +2234,18 @@ private slots:
         QCOMPARE(::stat(source.constData(), &before), 0);
         QCOMPARE(::stat(QFile::encodeName(folder).constData(), &target), 0);
         QCOMPARE(before.st_dev != target.st_dev, crossDrive);
-        QCOMPARE(before.st_mtim.tv_sec, times[1].tv_sec);
-        QCOMPARE(before.st_mtim.tv_nsec, times[1].tv_nsec);
+        timespec expected = before.st_mtim;
+        if (crossDrive && move) {
+            // Round-trip the source's actual time on the destination drive.
+            // This still checks exact nanoseconds where they can be stored.
+            QTemporaryFile sample(QDir(folder).filePath("timestamp-XXXXXX"));
+            QVERIFY(sample.open());
+            const timespec probe[2] = {{0, UTIME_OMIT}, before.st_mtim};
+            QCOMPARE(::futimens(sample.handle(), probe), 0);
+            struct stat stored{};
+            QCOMPARE(::fstat(sample.handle(), &stored), 0);
+            expected = stored.st_mtim;
+        }
 
         FileOps ops;
         QSignalSpy done(&ops, &FileOps::done), failed(&ops, &FileOps::failed);
@@ -2230,11 +2263,68 @@ private slots:
         QCOMPARE(copied.readAll(), QByteArray("notes"));
         QCOMPARE(::stat(destination.constData(), &after), 0);
         if (move) {
-            QCOMPARE(after.st_mtim.tv_sec, before.st_mtim.tv_sec);
-            QCOMPARE(after.st_mtim.tv_nsec, before.st_mtim.tv_nsec);
+            QCOMPARE(after.st_mtim.tv_sec, expected.tv_sec);
+            QCOMPARE(after.st_mtim.tv_nsec, expected.tv_nsec);
         } else {
             // An ordinary copy keeps its own modification time.
             QVERIFY(after.st_mtim.tv_sec > before.st_mtim.tv_sec);
+        }
+    }
+
+    void fileOpsPasteWhenSettingModificationTimeFails_data()
+    {
+        QTest::addColumn<bool>("replace");
+        QTest::newRow("new-destination") << false;
+        QTest::newRow("replace-destination") << true;
+    }
+
+    void fileOpsPasteWhenSettingModificationTimeFails()
+    {
+        QFETCH(bool, replace);
+        QTemporaryDir from;
+        const auto to = timestampDestination();
+        if (!to)
+            QSKIP("Needs a second drive.");
+        // Keep the existing destination and private trash on the same drive.
+        QVERIFY(QDir(to->path()).mkdir("data"));
+        const auto restore = dataHomeAt(to->filePath("data"));
+        const QString source = from.filePath("notes.txt"), destination = to->filePath("notes.txt");
+        const QByteArray path = QFile::encodeName(source);
+        write(source, "original source");
+        if (replace)
+            write(destination, "original destination");
+        const timespec times[2] = {{0, UTIME_OMIT}, {981173106, 123456789}};
+        QCOMPARE(::utimensat(AT_FDCWD, path.constData(), times, 0), 0);
+        struct stat before{}, after{};
+        QCOMPARE(::stat(path.constData(), &before), 0);
+
+        FileOps ops;
+        QSignalSpy done(&ops, &FileOps::done), failed(&ops, &FileOps::failed);
+        ops.cut({source});
+        refuseNextMtime = true;
+        const auto reset = qScopeGuard([] { refuseNextMtime = false; });
+        ops.paste(to->path());
+        if (replace) {
+            QVERIFY(!ops.clash().isEmpty());
+            ops.answerClash("replace", false);
+        }
+        QTRY_VERIFY(done.count() || failed.count());
+        QVERIFY(!refuseNextMtime.load());
+        QCOMPARE(done.count(), 0);
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.first().first().toString(), QString("Couldn't copy notes.txt."));
+        QCOMPARE(::stat(path.constData(), &after), 0);
+        QCOMPARE(after.st_mtim.tv_sec, before.st_mtim.tv_sec);
+        QCOMPARE(after.st_mtim.tv_nsec, before.st_mtim.tv_nsec);
+        QFile original(source);
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        QCOMPARE(original.readAll(), QByteArray("original source"));
+        if (replace) {
+            QFile restored(destination);
+            QVERIFY(restored.open(QIODevice::ReadOnly));
+            QCOMPARE(restored.readAll(), QByteArray("original destination"));
+        } else {
+            QVERIFY(!QFileInfo::exists(destination));
         }
     }
 

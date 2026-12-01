@@ -83,6 +83,7 @@ if(BUILD_TESTING)
   enable_testing()
   add_executable(folio_tests tests/folio_tests.cpp src/resources.qrc)
   target_link_libraries(folio_tests PRIVATE folio_core Qt6::Test)
+  target_link_options(folio_tests PRIVATE "LINKER:--wrap=futimens")
   add_test(NAME folio_tests COMMAND folio_tests)
   set_tests_properties(folio_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
   # The bundled plugins, which the tests run against stubs.
