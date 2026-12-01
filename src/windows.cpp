@@ -58,16 +58,7 @@ Backend *Windows::open(const QString &folder, const QString &select, QObject *ch
     }
     if (!parentWindow.isEmpty())
         ForeignParent::attach(window, parentWindow);
-    m_windows.prepend({main, {}});
-
-    // Whichever window was used last answers "Show in folder".
-    connect(window, &QQuickWindow::activeChanged, this, [this, window] {
-        if (!window->isActive())
-            return;
-        for (int i = 0; i < m_windows.size(); ++i)
-            if (m_windows[i].main.item == window)
-                m_windows.move(i, 0);
-    });
+    m_windows.append({main, {}});
     connect(window, &QQuickWindow::closing, this, [this, window] { close(window); });
 
     if (select.isEmpty())
@@ -75,10 +66,6 @@ Backend *Windows::open(const QString &folder, const QString &select, QObject *ch
     else
         main.backend->showItem(folder + "/" + select);
     return main.backend;
-}
-
-Backend *Windows::latest() const {
-    return m_windows.isEmpty() ? nullptr : m_windows.first().main.backend;
 }
 
 void Windows::close(QObject *window) {

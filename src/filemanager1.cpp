@@ -4,18 +4,23 @@
 #include <QFileInfo>
 #include <QUrl>
 
-#include "backend.h"
 #include "windows.h"
 
 FileManager1::FileManager1(Windows *windows) : QDBusAbstractAdaptor(windows), m_windows(windows) {}
 
-void FileManager1::registerOn(Windows *windows) {
+bool FileManager1::registerOn(Windows *windows) {
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected())
-        return;
-    new FileManager1(windows);
-    if (bus.registerObject("/org/freedesktop/FileManager1", windows))
-        bus.registerService("org.freedesktop.FileManager1");
+        return false;
+    auto *adaptor = new FileManager1(windows);
+    const QString path = "/org/freedesktop/FileManager1";
+    if (bus.registerObject(path, windows)) {
+        if (bus.registerService("org.freedesktop.FileManager1"))
+            return true;
+        bus.unregisterObject(path);
+    }
+    delete adaptor;
+    return false;
 }
 
 // Folio shows one place at a time: the first local file or folder asked for.
@@ -30,21 +35,17 @@ void FileManager1::ShowFolders(const QStringList &uris, const QString &) {
     const QString path = firstLocalPath(uris);
     if (path.isEmpty())
         return;
-    // The window used last shows it; with none open, a new one.
-    if (Backend *backend = m_windows->latest())
-        backend->showFolder(path);
-    else
-        m_windows->open(path);
+    // Let the compositor place a new window on the current workspace rather
+    // than navigating a window that might be on another workspace.
+    m_windows->open(path);
 }
 
 void FileManager1::ShowItems(const QStringList &uris, const QString &) {
     const QString path = firstLocalPath(uris);
     if (path.isEmpty())
         return;
-    if (Backend *backend = m_windows->latest())
-        backend->showItem(path);
-    else
-        m_windows->open(QFileInfo(path).absolutePath(), QFileInfo(path).fileName());
+    const QFileInfo item(path);
+    m_windows->open(item.absolutePath(), item.fileName());
 }
 
 // There is no properties dialog; the preview pane shows the same details.

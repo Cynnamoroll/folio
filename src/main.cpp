@@ -180,6 +180,11 @@ int main(int argc, char *argv[]) {
     }
 
     Windows *windows = ensureSession();
+    // D-Bus activation already has a request waiting. Let that request open
+    // the first window instead of opening Home before it arrives.
+    if (app.arguments().value(1) == "--file-manager-service")
+        return FileManager1::registerOn(windows) ? app.exec() : 1;
+
     QString select;
     const QString start = startPath(app.arguments(), &select);
     if (!windows->open(start, select))

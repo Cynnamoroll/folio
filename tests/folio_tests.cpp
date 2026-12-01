@@ -53,6 +53,7 @@
 #include "chooser.h"
 #include "disks.h"
 #include "dragpicture.h"
+#include "filemanager1.h"
 #include "fileops.h"
 #include "foldermodel.h"
 #include "foreignparent.h"
@@ -4892,7 +4893,7 @@ private slots:
         QVERIFY2(QFileInfo::exists(path), qPrintable(path + " is missing"));
         const QSettings service(path, QSettings::IniFormat);
         QCOMPARE(service.value("D-BUS Service/Name").toString(), QString("org.freedesktop.FileManager1"));
-        QCOMPARE(service.value("D-BUS Service/Exec").toString(), QString("/usr/bin/folio"));
+        QCOMPARE(service.value("D-BUS Service/Exec").toString(), QString("/usr/bin/folio --file-manager-service"));
     }
 
     void backendReadsDetailsOffTheUiThread()
@@ -10514,10 +10515,10 @@ private slots:
         QVERIFY(service.open(QIODevice::ReadOnly));
         const QString body = QString::fromUtf8(service.readAll());
         QVERIFY(body.contains("Name=org.freedesktop.FileManager1"));
-        QVERIFY(body.contains("Exec=/usr/bin/folio"));
+        QVERIFY(body.contains("Exec=/usr/bin/folio --file-manager-service"));
 
-        // ShowItems arriving for a file inside the folder currently loading
-        // (e.g. cold launch on Home) must keep the pending selection until loaded.
+        // ShowItems arriving while its folder is loading must keep the
+        // pending selection until loaded.
         QTemporaryDir dir;
         write(dir.filePath("alpha.txt"), "x");
         write(dir.filePath("report.txt"), "x");
@@ -10535,6 +10536,63 @@ private slots:
         backend.showItem(dir.filePath("fresh.txt"));
         QTRY_VERIFY(backend.folder()->indexOf("fresh.txt") >= 0);
         QCOMPARE(backend.takeSelection(), QString("fresh.txt"));
+    }
+
+    void fileManager1OpensASeparateWindow()
+    {
+        QTemporaryDir original, target;
+        QVERIFY(original.isValid());
+        QVERIFY(target.isValid());
+        const QString item = target.filePath("report with spaces.txt");
+        write(item, "example");
+        Theme theme(original.filePath("theme"));
+        Places places(original.path());
+        Plugins plugins("en", {original.filePath("plugins")});
+        Thumbnails thumbnails(original.filePath("cache"), {original.filePath("none")});
+        Translator translator(original.filePath("language"));
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        Windows windows(&engine, &plugins);
+        auto closeWindows = qScopeGuard([&] {
+            for (QWindow *window : QGuiApplication::topLevelWindows())
+                if (qmlContext(window) && qmlContext(window)->engine() == &engine)
+                    window->close();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        });
+        const auto opened = [&] {
+            QList<Backend *> backends;
+            for (QWindow *window : QGuiApplication::topLevelWindows())
+                if (qmlContext(window) && qmlContext(window)->engine() == &engine && window->isVisible())
+                    backends << qmlContext(window)->contextProperty("backend").value<Backend *>();
+            return backends;
+        };
+        Backend *existing = windows.open(original.path());
+        QVERIFY(existing);
+        QCOMPARE(opened(), QList<Backend *>{existing});
+        auto *service = new FileManager1(&windows);
+        service->ShowItems({"https://example.invalid/report"}, {});
+        QCOMPARE(opened(), QList<Backend *>{existing});
+
+        service->ShowItems({QUrl::fromLocalFile(item).toString()}, {});
+        QCOMPARE(opened().size(), 2);
+        QCOMPARE(existing->path(), original.path());
+        for (Backend *backend : opened()) {
+            if (backend == existing)
+                continue;
+            QCOMPARE(backend->path(), target.path());
+            QTRY_COMPARE(backend->folder()->selectedPaths(), QStringList{item});
+        }
+
+        service->ShowFolders({QUrl::fromLocalFile(target.path()).toString()}, {});
+        QCOMPARE(opened().size(), 3);
+        QCOMPARE(existing->path(), original.path());
+        for (Backend *backend : opened())
+            QTRY_VERIFY(!backend->folder()->loading());
     }
 
     void foreignParentParsesWaylandAndX11Handles()

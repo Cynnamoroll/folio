@@ -29,9 +29,6 @@ public:
     Backend *open(const QString &folder, const QString &select = {}, QObject *chooser = nullptr,
                   const QString &parentWindow = {});
 
-    // The window used most recently, for "Show in folder" from other apps.
-    Backend *latest() const;
-
     // Splits a window: a second folder pane, with its own folder, history
     // and selection, starting at `folder`. Returns the pane, for Main.qml to
     // put on the right.
@@ -61,6 +58,5 @@ private:
     Places *m_places;
     QQmlComponent m_component;
     QQmlComponent m_pane;
-    // Most recently used first.
     QList<Window> m_windows;
 };
