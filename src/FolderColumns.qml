@@ -10,7 +10,14 @@ Item {
     id: view
 
     property alias currentIndex: here.currentIndex
-    readonly property int columnWidth: Math.round(260 * theme.textScale)
+    property bool fitTwoColumns: false
+    readonly property int preferredColumnWidth: Math.round(260 * theme.textScale)
+    // Keep both the current folder and the selected folder's contents legible
+    // in the narrower chooser. The scaled widths can otherwise scroll the
+    // current column's icons and names out of sight when the next one opens.
+    readonly property int columnWidth: fitTwoColumns && flick.width > 1
+                                       ? Math.min(preferredColumnWidth, Math.floor((flick.width - 1) / 2))
+                                       : preferredColumnWidth
     readonly property int rowHeight: Math.round(32 * theme.textScale)
     // The pane whose selected file the details column describes.
     property var detailsPane: null
