@@ -2178,6 +2178,66 @@ private slots:
         QVERIFY(!QFile::exists(to.filePath("album/inner/album")));
     }
 
+    void fileOpsPasteFileModificationTime_data()
+    {
+        QTest::addColumn<bool>("crossDrive");
+        QTest::addColumn<bool>("move");
+        QTest::newRow("same-drive-move") << false << true;
+        QTest::newRow("cross-drive-move") << true << true;
+        QTest::newRow("cross-drive-copy") << true << false;
+    }
+
+    void fileOpsPasteFileModificationTime()
+    {
+        QFETCH(bool, crossDrive);
+        QFETCH(bool, move);
+        QTemporaryDir from, same;
+        auto other = crossDrive ? elsewhere() : nullptr;
+        if (crossDrive && !other) {
+            other = std::make_unique<QTemporaryDir>("/dev/shm/folio-mtime-XXXXXX");
+            if (!other->isValid() || FileOps::sameDrive(from.path(), other->path()))
+                QSKIP("Needs a second drive.");
+        }
+        QVERIFY(from.isValid() && same.isValid());
+        const QString folder = crossDrive ? other->path() : same.path();
+        const QString path = from.filePath("notes.txt");
+        write(path, "notes");
+
+        const QByteArray source = QFile::encodeName(path);
+        const QByteArray destination = QFile::encodeName(QDir(folder).filePath("notes.txt"));
+        const timespec times[2] = {{0, UTIME_OMIT}, {981173106, 123456789}};
+        QCOMPARE(::utimensat(AT_FDCWD, source.constData(), times, 0), 0);
+        struct stat before{}, target{}, after{};
+        QCOMPARE(::stat(source.constData(), &before), 0);
+        QCOMPARE(::stat(QFile::encodeName(folder).constData(), &target), 0);
+        QCOMPARE(before.st_dev != target.st_dev, crossDrive);
+        QCOMPARE(before.st_mtim.tv_sec, times[1].tv_sec);
+        QCOMPARE(before.st_mtim.tv_nsec, times[1].tv_nsec);
+
+        FileOps ops;
+        QSignalSpy done(&ops, &FileOps::done), failed(&ops, &FileOps::failed);
+        if (move)
+            ops.cut({path});
+        else
+            ops.copy({path});
+        ops.paste(folder);
+        QTRY_VERIFY(done.count() || failed.count());
+        QCOMPARE(done.count(), 1);
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(QFileInfo::exists(path), !move);
+        QFile copied(QFile::decodeName(destination));
+        QVERIFY(copied.open(QIODevice::ReadOnly));
+        QCOMPARE(copied.readAll(), QByteArray("notes"));
+        QCOMPARE(::stat(destination.constData(), &after), 0);
+        if (move) {
+            QCOMPARE(after.st_mtim.tv_sec, before.st_mtim.tv_sec);
+            QCOMPARE(after.st_mtim.tv_nsec, before.st_mtim.tv_nsec);
+        } else {
+            // An ordinary copy keeps its own modification time.
+            QVERIFY(after.st_mtim.tv_sec > before.st_mtim.tv_sec);
+        }
+    }
+
     void fileOpsMoveAcrossDrivesLeavesWhatArrivesMeanwhile()
     {
         // Across drives, a move copies, then removes the original. What
