@@ -11,6 +11,8 @@ Files (`folio`) is Omarchy's file manager. It's one quiet window that follows yo
 - **Split** the window in two with Ctrl+Alt+N to move things between folders.
 - **Plugins** add sidebar sections, Share entries and views; Tailscale, Dropbox and LocalSend are plugins too. [docs/plugins.md](docs/plugins.md) shows how to write one.
 
+Entries with names that aren't valid UTF-8 are left out of folder views, search, Recents and folder picture previews. They aren't selectable there. Use a tool that handles raw filename bytes to rename them if you need to work with them in Files.
+
 | Columns | Preview |
 | --- | --- |
 | ![The column view, four folders deep](docs/columns.png) | ![A photo in the preview window](docs/preview.png) |
