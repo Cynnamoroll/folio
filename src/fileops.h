@@ -87,6 +87,7 @@ public:
         QString name;
         int count = 0;
         QList<Step> steps;
+        quint64 id = 0;
     };
 
     // The clipboard holds files the way GNOME and KDE apps expect
@@ -119,6 +120,9 @@ public:
     // Whether these are all archives bsdtar can unpack (zip, tar and its
     // compressed forms, 7z, rar), never a disk image, which is for burning.
     Q_INVOKABLE bool canExtract(const QStringList &paths) const;
+    // Pure extension-only archive check (no filesystem stat): matches the
+    // archive types canExtract() unpacks.
+    static bool isExtractableName(const QString &path);
     // Unpacks each archive beside itself: an archive of one item gives
     // that item, one of several a folder named after the archive.
     Q_INVOKABLE void extract(const QStringList &paths);
@@ -133,7 +137,7 @@ public:
 
     // The trash, per the freedesktop Trash spec: each item in Trash/files
     // has a note in Trash/info saying where it came from.
-    Q_INVOKABLE bool inTrash(const QString &path) const;
+    Q_INVOKABLE static bool inTrash(const QString &path);
     // Where a trashed item came from, or empty if its note is missing.
     Q_INVOKABLE static QString originalPath(const QString &trashedPath);
     // When it was trashed, from its note.
@@ -151,8 +155,12 @@ public:
     // ".pdf" in "Report v1.2.pdf", ".tar.gz" kept whole. -1 for folders and
     // dotfiles, which have none.
     Q_INVOKABLE static int extensionStart(const QString &name, bool isDir);
-    // Makes "New Folder" (or "New Folder 2"...); done() names it.
+    // Makes "Untitled Folder" (or "Untitled Folder 2"...); done() names it.
     Q_INVOKABLE void newFolder(const QString &folder);
+    // Removes an empty folder newFolder() just made when naming it is
+    // cancelled, and drops its MakingFolder entry from the undo history.
+    // Returns a reason if cleanup couldn't start yet.
+    Q_INVOKABLE QString discardNewFolder(const QString &path);
 
     // The apps that can open a file, from the desktop's MIME database:
     // {id, name, isDefault}, the default first. When `knownMime` is given,
@@ -247,6 +255,9 @@ public:
     // An Opens with list without the entries named like the editor handler,
     // when that's its default and first entry.
     static QVariantList foldHandlerRepeats(QVariantList apps);
+    // Non-empty when `path` is a symlink that can't be followed (missing
+    // target, loop, permission denied), saying why it can't be opened.
+    static QString linkProblem(const QString &path);
     // Opens the file in that app; a sentence saying why not when it can't.
     static QString openInDefaultApp(const QString &path);
     // Whether the item at `path` is on the drive `folder` is on.
@@ -292,6 +303,8 @@ signals:
     // Files whose permissions setExecutable changed.
     void modesChanged(const QStringList &paths);
     void notice(const QString &notice);
+    // A notification about this work was clicked: its window comes forward.
+    void activateRequested();
     void clashChanged();
     void historyChanged();
     // A drive mounted at `root` is about to be changed: whatever shows a

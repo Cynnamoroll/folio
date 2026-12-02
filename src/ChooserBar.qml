@@ -17,12 +17,13 @@ Item {
     readonly property var host: ApplicationWindow.window
     readonly property bool naming: chooser.mode === "save"
     // Keys go to the name or the Replace prompt, not the window's shortcuts.
-    readonly property bool typing: nameField.activeFocus || confirm.visible
+    readonly property bool asking: confirm.visible
+    readonly property bool typing: nameField.activeFocus || asking
     // Whether the window's Tab has stopped here.
     readonly property bool hasKeyboard: nameField.activeFocus || cancelButton.activeFocus || answerButton.activeFocus
     // Something else in the window is asking a question: the bar waits
     // for it, rather than answering the app from under it.
-    readonly property bool waiting: confirm.visible || (!!pane && pane.asking) || (!!host && host.helpVisible)
+    readonly property bool waiting: asking || (!!pane && pane.asking) || (!!host && host.helpVisible)
     // The selection, or the item under the cursor, as it changes.
     readonly property var picked: pane ? (pane.paneBackend.folder.selectedCount, pane.selectedPaths()) : []
 
@@ -54,7 +55,7 @@ Item {
         // names here can't be asked about: the files go somewhere else.
         const folders = chooser.mode === "saveFiles" ? chooser.folders(paths) : []
         if (folders.length > 0) {
-            backend.showNotice(qsTr("A folder here is already called %1.").arg(folders[0].slice(folders[0].lastIndexOf("/") + 1)))
+            backend.showMessage(qsTr("A folder here is already called %1.").arg(folders[0].slice(folders[0].lastIndexOf("/") + 1)))
             return
         }
         const there = chooser.mode.startsWith("save") ? chooser.existing(paths) : []
@@ -115,14 +116,16 @@ Item {
         // As tall as the bar across the top, with the buttons as far from
         // the window's edges below and beside them as the path bar's are
         // from the edges above and beside its own.
-        height: 60
+        height: Math.max(Math.round(60 * theme.textScale), Math.ceil(barRow.implicitHeight) + 16)
         color: theme.background
         enabled: !root.waiting
         Rectangle { width: parent.width; height: 1; color: Qt.alpha(theme.foreground, 0.12) }
 
         RowLayout {
+            id: barRow
             anchors.fill: parent
-            anchors.margins: 12
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
             spacing: 10
 
             PlainField {
