@@ -80,6 +80,10 @@ FileOps::FileOps(QObject *parent) : QObject(parent) {
 }
 
 FileOps::~FileOps() {
+    cancel();
+    for (const SideWork &side : std::as_const(m_sideWork))
+        if (side.job)
+            side.job->cancelled = true;
     s_everyone.removeOne(this);
     s_working -= int(m_sideWork.size());
     release();
@@ -1056,8 +1060,8 @@ bool FileOps::overlapsActiveWork(const QStringList &paths) {
             return true;
         if (ops->m_pending && anyOverlap(clean, ops->m_pending->activePaths))
             return true;
-        for (const auto &[id, sidePaths] : ops->m_sideWork)
-            if (anyOverlap(clean, sidePaths))
+        for (const SideWork &side : ops->m_sideWork)
+            if (anyOverlap(clean, side.paths))
                 return true;
     }
     return false;
@@ -1126,13 +1130,13 @@ bool FileOps::runBeside(const QStringList &paths, Work work, Done done) {
     }
     ++s_working;
     const int id = ++m_nextSideId;
-    m_sideWork << std::pair{id, cleanPaths(paths)};
     auto job = std::make_shared<Job>();
+    m_sideWork << SideWork{id, cleanPaths(paths), job};
     auto *watcher = new QFutureWatcher<std::invoke_result_t<Work, Job &>>(this);
     auto running = std::make_shared<QEventLoopLocker>();
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, id, job, running, done = std::move(done)] {
         watcher->deleteLater();
-        m_sideWork.removeIf([id](const auto &entry) { return entry.first == id; });
+        m_sideWork.removeIf([id](const SideWork &entry) { return entry.id == id; });
         --s_working;
         emit jobFinished();
         done(watcher->result(), *job);

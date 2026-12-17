@@ -9,6 +9,8 @@
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
+#include <atomic>
+#include <memory>
 
 struct Disk;
 
@@ -34,6 +36,11 @@ public:
     // `home` is overridable for tests; the real home also consults the XDG
     // user-dirs, so renamed or translated folders are found.
     explicit Places(const QString &home = {}, QObject *parent = nullptr);
+    ~Places() override;
+
+    // Clears queued mount reads (when `clearQueued`) and waits up to
+    // `timeoutMs` for in-flight reads to finish before app/static teardown.
+    static bool drainBackgroundWork(int timeoutMs = 2000, bool clearQueued = true);
 
     QString home() const { return m_home; }
     QVariantList places() const { return m_places; }
@@ -131,7 +138,7 @@ private:
     // Every mount and its free space, read off the UI thread: reading them
     // asks each filesystem, and a network one (an NFS or SMB server that's
     // gone away) can take its time answering, or never answer.
-    static QList<Mount> readMounts();
+    static QList<Mount> readMounts(const std::shared_ptr<std::atomic_bool> &stop = {});
     void mountsRead();
     void refreshPinned();
     QString bookmarksPath() const;
@@ -152,6 +159,7 @@ private:
     QStringList m_hidden;
     QTimer m_poll;
     QFutureWatcher<QList<Mount>> m_mounts;
+    std::shared_ptr<std::atomic_bool> m_stopped = std::make_shared<std::atomic_bool>(false);
     // Another refresh was asked for while one was reading.
     bool m_rereadMounts = false;
     QSet<QString> m_releasingRoots;

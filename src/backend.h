@@ -54,6 +54,10 @@ public:
     explicit Backend(const QString &home = {}, QObject *parent = nullptr);
     ~Backend() override;
 
+    // Clears queued details/archive reads (when `clearQueued`) and waits up to
+    // `timeoutMs` per pool for in-flight reads to finish before teardown.
+    static bool drainBackgroundWork(int timeoutMs = 1000, bool clearQueued = true);
+
     // The plugins whose views, items and actions this window offers.
     void setPlugins(Plugins *plugins);
     // Drives are called what the sidebar calls them.

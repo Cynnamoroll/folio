@@ -9,6 +9,8 @@
 #include <QQmlEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QScopeGuard>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
 #include <cstdio>
@@ -16,6 +18,7 @@
 #include <memory>
 #include <vector>
 
+#include "backend.h"
 #include "chooser.h"
 #include "dragpicture.h"
 #include "filemanager1.h"
@@ -296,6 +299,17 @@ struct Session {
     }
 };
 
+// Drains in-flight background worker pools after UI/session teardown and before
+// ~QGuiApplication() / exit() static destructors run, so no QThreadPool worker
+// races static teardown (e.g. QDBusConnectionManager) while bounded waits keep
+// a hung mount or D-Bus call from blocking exit forever.
+static void drainBackgroundPools() {
+    Places::drainBackgroundWork(2000, true);
+    Backend::drainBackgroundWork(1000, true);
+    FolderModel::drainBackgroundWork(1000);
+    QThreadPool::globalInstance()->waitForDone(2000);
+}
+
 int main(int argc, char *argv[]) {
     // Handle `-h`/`--help` before constructing QGuiApplication (so help works
     // without a display server) and detect `folio chooser`: xdg-desktop-portal
@@ -320,6 +334,7 @@ int main(int argc, char *argv[]) {
         appArgv = preQt.chooserArgv.data();
     }
     QGuiApplication app(appArgc, appArgv);
+    const auto drainWorkers = qScopeGuard([] { drainBackgroundPools(); });
     // Apps opened from Folio keep the session's platform theme.
     if (sessionThemeSet)
         qputenv("QT_QPA_PLATFORMTHEME", sessionTheme);

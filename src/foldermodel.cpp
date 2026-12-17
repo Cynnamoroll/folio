@@ -29,6 +29,7 @@
 #include <cerrno>
 #include <cstring>
 #include <deque>
+#include <mutex>
 #include <numeric>
 #include <optional>
 #include <set>
@@ -86,17 +87,48 @@ FolderModel::~FolderModel() {
     *m_latestCount = 0;
 }
 
+static std::atomic<QThreadPool *> s_listingPool{nullptr};
+static std::atomic<QThreadPool *> s_recentWriterPool{nullptr};
+static std::once_flag s_folderPoolsShutdown;
+
+static void registerFolderPoolsShutdown() {
+    std::call_once(s_folderPoolsShutdown, [] {
+        qAddPostRoutine([] {
+            FolderModel::drainBackgroundWork(1000);
+            QThreadPool::globalInstance()->waitForDone(2000);
+        });
+    });
+}
+
 // Never deleted, like Places', so a dead mount can't stop Folio quitting: a listing
 // gets a second to finish, and one stuck longer may still meet destroyed statics.
 QThreadPool &FolderModel::listingPool() {
     static QThreadPool *const pool = [] {
-        qAddPostRoutine([] { listingPool().waitForDone(1000); });
         auto *p = new QThreadPool;
         // Eight, not the CPU count, so a few folders stuck on dead mounts leave others listing.
         p->setMaxThreadCount(8);
+        s_listingPool.store(p, std::memory_order_release);
+        registerFolderPoolsShutdown();
         return p;
     }();
     return *pool;
+}
+
+bool FolderModel::drainBackgroundWork(int timeoutMs) {
+    bool allDone = true;
+    // Drain generation snapshots, then path validations/listings, then their
+    // Recents writes; re-read the pool pointers in case one stage initialized
+    // the other lazily while draining.
+    QThreadPool *recent = s_recentWriterPool.load(std::memory_order_acquire);
+    if (recent && !recent->waitForDone(timeoutMs < 0 ? -1 : qMin(timeoutMs, 500)))
+        allDone = false;
+    QThreadPool *listing = s_listingPool.load(std::memory_order_acquire);
+    if (listing && !listing->waitForDone(timeoutMs))
+        allDone = false;
+    recent = s_recentWriterPool.load(std::memory_order_acquire);
+    if (recent && !recent->waitForDone(timeoutMs))
+        allDone = false;
+    return allDone;
 }
 
 // Recent listings, shared by every model (the window's folder and each
@@ -1545,14 +1577,10 @@ static void markClearCommitted(quint64 clearSeq) {
 
 static QThreadPool &recentWriterPool() {
     static QThreadPool *const pool = [] {
-        qAddPostRoutine([] {
-            // Drain generation snapshots, then path validations, then their writes.
-            recentWriterPool().waitForDone(500);
-            FolderModel::listingPool().waitForDone(500);
-            recentWriterPool().waitForDone(1000);
-        });
         auto *p = new QThreadPool;
         p->setMaxThreadCount(1);
+        s_recentWriterPool.store(p, std::memory_order_release);
+        registerFolderPoolsShutdown();
         return p;
     }();
     return *pool;
@@ -2011,6 +2039,9 @@ void FolderModel::reload() {
     watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, recentXbel, showHidden, sort, foldersFirst, query, items, filter, expanded, latest, generation, locale] {
         QString error;
         const auto overtaken = [&] { return *latest != generation; };
+        if (overtaken())
+            return std::make_tuple(QVector<Entry>{}, error, QStringList{},
+                                   QHash<QString, QVector<Entry>>{}, QHash<QString, QString>{});
         // Finding the drives' trash looks over every mount, so it's done here,
         // off the window's thread.
         const QStringList trashDirs = isTrash(path) ? FileOps::trashDirs() : QStringList();
@@ -2367,6 +2398,8 @@ void FolderModel::searchHere(quint64 generation) {
         countFolders(generation, std::exchange(m_recountAll, false));
     });
     watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, query, showHidden, sort, foldersFirst, filter, locale, latest, generation](QPromise<QVector<Entry>> &promise) {
+        if (*latest != generation)
+            return;
         search(path, query, showHidden, sort, [&] { return *latest != generation; }, 1000, locale, filter,
                [&](const QVector<Entry> &found) { promise.addResult(found); }, foldersFirst);
     }));
@@ -2528,6 +2561,8 @@ void FolderModel::setExpanded(int row, bool expanded) {
     });
     watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [folder, showHidden, sort, foldersFirst, filter, latest, generation, locale] {
         QString error;
+        if (*latest != generation)
+            return std::make_pair(QVector<Entry>{}, error);
         auto items = list(folder, showHidden, sort, &error, [&] { return *latest != generation; }, locale, foldersFirst);
         const CompiledFilter compiledFilter(filter);
         if (!compiledFilter.empty)
