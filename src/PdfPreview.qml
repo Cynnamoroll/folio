@@ -14,6 +14,7 @@ Item {
     property int activeSelectionPage: -1
     readonly property var tracked: new WeakSet()
     property bool fitted: false
+    readonly property bool hasFitSize: width > 48 && height > 0
 
     function innerTableView() {
         function walk(item) {
@@ -58,7 +59,7 @@ Item {
         trackSelections()
     }
     function fit() {
-        if (!view || !doc || doc.status !== PdfDocument.Ready || width <= 48 || height <= 0)
+        if (!view || !doc || doc.status !== PdfDocument.Ready || !hasFitSize)
             return
         fitted = true
         view.scaleToWidth(Math.min(width - 48, 960), height)
@@ -118,8 +119,7 @@ Item {
             selection.copyToClipboard()
     }
 
-    onWidthChanged: if (!fitted && doc && doc.status === PdfDocument.Ready && width > 48 && height > 0) Qt.callLater(pdf.onDocumentReady)
-    onHeightChanged: if (!fitted && doc && doc.status === PdfDocument.Ready && width > 48 && height > 0) Qt.callLater(pdf.onDocumentReady)
+    onHasFitSizeChanged: if (hasFitSize && !fitted && doc && doc.status === PdfDocument.Ready) Qt.callLater(pdf.onDocumentReady)
 
     PdfDocument {
         id: doc
