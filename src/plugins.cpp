@@ -565,9 +565,7 @@ void Plugins::reload(bool pollAll) {
         if (reading == m_reading)
             apply(watcher->result());
     });
-    watcher->setFuture(QtConcurrent::run(&m_pool, [folders = m_folders, language = m_language, stop = m_stop] {
-        if (*stop)
-            return QList<Manifest>{};
+    watcher->setFuture(QtConcurrent::run(&m_pool, [folders = m_folders, language = m_language] {
         return read(folders, language);
     }));
 }
@@ -950,7 +948,7 @@ void Plugins::ask(const Manifest &plugin, const QString &path, const QString &ke
                                                    wanted = m_asking.value(key).first().wanted,
                                                    generationToken, generation,
                                                    stop = m_stop]() -> std::optional<Run> {
-        if (*stop || generationToken->load() != generation || !wanted() || generationToken->load() != generation)
+        if (generationToken->load() != generation || !wanted() || generationToken->load() != generation)
             return {};
         return execute(plugin, command, environment, detailsTimeout, stop.get());
     }));

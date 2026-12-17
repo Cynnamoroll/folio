@@ -21,7 +21,6 @@
 #include <atomic>
 #include <cerrno>
 #include <fcntl.h>
-#include <mutex>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -33,13 +32,6 @@ QList<Backend *> &liveBackends() {
 
 std::atomic<QThreadPool *> s_readingPool{nullptr};
 std::atomic<QThreadPool *> s_listingPool{nullptr};
-std::once_flag s_backendPoolsShutdown;
-
-void registerBackendPoolsShutdown() {
-    std::call_once(s_backendPoolsShutdown, [] {
-        qAddPostRoutine([] { Backend::drainBackgroundWork(1000, true); });
-    });
-}
 
 // Details reads and archive listings run in pools that are never deleted so a
 // mount that stops answering can't keep Folio from quitting. They are drained
@@ -53,7 +45,6 @@ QThreadPool *readingPool(bool create) {
         auto *p = new QThreadPool;
         p->setMaxThreadCount(4);
         s_readingPool.store(p, std::memory_order_release);
-        registerBackendPoolsShutdown();
         return p;
     }();
     return created;
@@ -67,7 +58,6 @@ QThreadPool *listingPool(bool create) {
         auto *p = new QThreadPool;
         p->setMaxThreadCount(1);
         s_listingPool.store(p, std::memory_order_release);
-        registerBackendPoolsShutdown();
         return p;
     }();
     return created;
@@ -947,13 +937,12 @@ Backend::~Backend() {
     }
 }
 
-bool Backend::drainBackgroundWork(int timeoutMs, bool clearQueued) {
+bool Backend::drainBackgroundWork(int timeoutMs) {
     bool allDone = true;
     for (QThreadPool *pool : {readingPool(false), listingPool(false)}) {
         if (!pool)
             continue;
-        if (clearQueued)
-            pool->clear();
+        pool->clear();
         if (!pool->waitForDone(timeoutMs))
             allDone = false;
     }

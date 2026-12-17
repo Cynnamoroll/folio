@@ -4,7 +4,6 @@
 #include "foldermodel.h"
 
 #include <QCollator>
-#include <QCoreApplication>
 #include <QDir>
 #include <QEventLoopLocker>
 #include <QFile>
@@ -151,7 +150,6 @@ QThreadPool *mountsPool(bool create) {
     static QThreadPool *const created = [] {
         auto *p = new QThreadPool;
         s_mountsPool.store(p, std::memory_order_release);
-        qAddPostRoutine([] { Places::drainBackgroundWork(1000, true); });
         return p;
     }();
     return created;
@@ -176,12 +174,11 @@ Places::~Places() {
     m_stopped->store(true, std::memory_order_release);
 }
 
-bool Places::drainBackgroundWork(int timeoutMs, bool clearQueued) {
+bool Places::drainBackgroundWork(int timeoutMs) {
     QThreadPool *pool = mountsPool(false);
     if (!pool)
         return true;
-    if (clearQueued)
-        pool->clear();
+    pool->clear();
     return pool->waitForDone(timeoutMs);
 }
 

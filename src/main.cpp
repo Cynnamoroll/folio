@@ -299,13 +299,12 @@ struct Session {
     }
 };
 
-// Drains in-flight background worker pools after UI/session teardown and before
-// ~QGuiApplication() / exit() static destructors run, so no QThreadPool worker
-// races static teardown (e.g. QDBusConnectionManager) while bounded waits keep
-// a hung mount or D-Bus call from blocking exit forever.
+// Give active workers time to finish before Qt teardown while bounding the wait
+// for an unresponsive filesystem.
 static void drainBackgroundPools() {
-    Places::drainBackgroundWork(2000, true);
-    Backend::drainBackgroundWork(1000, true);
+    // Leave time for UDisks' five-second GetManagedObjects deadline.
+    Places::drainBackgroundWork(5500);
+    Backend::drainBackgroundWork(1000);
     FolderModel::drainBackgroundWork(1000);
     QThreadPool::globalInstance()->waitForDone(2000);
 }

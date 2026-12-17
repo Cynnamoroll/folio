@@ -38,9 +38,8 @@ public:
     explicit Places(const QString &home = {}, QObject *parent = nullptr);
     ~Places() override;
 
-    // Clears queued mount reads (when `clearQueued`) and waits up to
-    // `timeoutMs` for in-flight reads to finish before app/static teardown.
-    static bool drainBackgroundWork(int timeoutMs = 2000, bool clearQueued = true);
+    // Drop queued mount reads and give active reads time to finish.
+    static bool drainBackgroundWork(int timeoutMs);
 
     QString home() const { return m_home; }
     QVariantList places() const { return m_places; }

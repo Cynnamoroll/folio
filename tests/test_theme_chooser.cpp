@@ -3333,7 +3333,7 @@ private slots:
     // mount/disk call.
     void backgroundPoolsDrainCleanlyBeforeExit()
     {
-        QVERIFY(Places::drainBackgroundWork(2000, true));
+        QVERIFY(Places::drainBackgroundWork(2000));
 
         // 1. Places: bounded wait must not hang on a stuck Disks::list() call,
         //    and once unblocked, draining waits until the worker exits.
@@ -3358,7 +3358,7 @@ private slots:
         Disks::replace(slowDisks);
         const auto restoreDisks = qScopeGuard([slowDisks] {
             slowDisks->release.release(16);
-            Places::drainBackgroundWork(2000, true);
+            Places::drainBackgroundWork(2000);
             fakeDisks({});
         });
 
@@ -3371,7 +3371,7 @@ private slots:
 
         QElapsedTimer bounded;
         bounded.start();
-        QVERIFY(!Places::drainBackgroundWork(50, true));
+        QVERIFY(!Places::drainBackgroundWork(50));
         QVERIFY(bounded.elapsed() < 1000);
         QCOMPARE(slowDisks->inFlight.load(std::memory_order_acquire), 1);
 
@@ -3379,7 +3379,7 @@ private slots:
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
             slowDisks->release.release();
         });
-        const bool placesDrained = Places::drainBackgroundWork(2000, true);
+        const bool placesDrained = Places::drainBackgroundWork(2000);
         releaser.join();
         QVERIFY(placesDrained);
         QCOMPARE(slowDisks->inFlight.load(std::memory_order_acquire), 0);
@@ -3404,7 +3404,7 @@ private slots:
 
         pid_t childPid = 0;
         const auto cleanupBackend = qScopeGuard([&] {
-            Backend::drainBackgroundWork(2000, true);
+            Backend::drainBackgroundWork(2000);
             if (childPid > 0)
                 ::kill(childPid, SIGKILL);
         });
@@ -3417,7 +3417,7 @@ private slots:
         }
         QElapsedTimer backendDrain;
         backendDrain.start();
-        QVERIFY(Backend::drainBackgroundWork(2000, true));
+        QVERIFY(Backend::drainBackgroundWork(2000));
         QVERIFY(backendDrain.elapsed() < 1500);
         QTRY_VERIFY_WITH_TIMEOUT(ended(childPid), 1500);
 

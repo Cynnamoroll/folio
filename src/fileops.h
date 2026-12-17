@@ -458,12 +458,7 @@ private:
     // Paths touched by this pane's running job or side deletes, so a delete
     // beside an active copy never touches what's being copied or deleted.
     QStringList m_activePaths;
-    struct SideWork {
-        int id = 0;
-        QStringList paths;
-        std::shared_ptr<Job> job;
-    };
-    QList<SideWork> m_sideWork;
+    QList<std::pair<int, QStringList>> m_sideWork;
     int m_nextSideId = 0;
     // Work waiting on answers about the names it would take: each item
     // whose name is taken, with the folder it's going into, and what

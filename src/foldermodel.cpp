@@ -29,7 +29,6 @@
 #include <cerrno>
 #include <cstring>
 #include <deque>
-#include <mutex>
 #include <numeric>
 #include <optional>
 #include <set>
@@ -89,16 +88,6 @@ FolderModel::~FolderModel() {
 
 static std::atomic<QThreadPool *> s_listingPool{nullptr};
 static std::atomic<QThreadPool *> s_recentWriterPool{nullptr};
-static std::once_flag s_folderPoolsShutdown;
-
-static void registerFolderPoolsShutdown() {
-    std::call_once(s_folderPoolsShutdown, [] {
-        qAddPostRoutine([] {
-            FolderModel::drainBackgroundWork(1000);
-            QThreadPool::globalInstance()->waitForDone(2000);
-        });
-    });
-}
 
 // Never deleted, like Places', so a dead mount can't stop Folio quitting: a listing
 // gets a second to finish, and one stuck longer may still meet destroyed statics.
@@ -108,7 +97,6 @@ QThreadPool &FolderModel::listingPool() {
         // Eight, not the CPU count, so a few folders stuck on dead mounts leave others listing.
         p->setMaxThreadCount(8);
         s_listingPool.store(p, std::memory_order_release);
-        registerFolderPoolsShutdown();
         return p;
     }();
     return *pool;
@@ -1580,7 +1568,6 @@ static QThreadPool &recentWriterPool() {
         auto *p = new QThreadPool;
         p->setMaxThreadCount(1);
         s_recentWriterPool.store(p, std::memory_order_release);
-        registerFolderPoolsShutdown();
         return p;
     }();
     return *pool;
