@@ -13,6 +13,7 @@ import QtQuick
 FolioMenu {
     id: fileMenu
     trackShift: true
+    allowCtrlShiftNavigation: true
 
     // What was clicked ({path, name, isDir}), or null for empty space.
     property var target: null
@@ -337,6 +338,7 @@ FolioMenu {
         id: targetsMenu
         required property var modelData
         title: modelData.label
+        allowCtrlShiftNavigation: true
         Repeater {
             model: targetsMenu.modelData.targets
             FolioMenuItem {
@@ -375,6 +377,7 @@ FolioMenu {
     FolioMenu {
         id: shareMenu
         title: qsTr("Share")
+        allowCtrlShiftNavigation: true
         Instantiator {
             id: shareActions
             model: fileMenu.actions.filter(action => action.menu === "share" && !action.targets)

@@ -22,10 +22,16 @@ Menu {
         hoverAnchor = Qt.point(-1, -1)
     }
 
+    // Allow exact Ctrl+Shift Up/Down stepping in menus that reveal entries
+    // while Ctrl+Shift is held (FileMenu, Share, and plugin target submenus).
+    property bool allowCtrlShiftNavigation: false
+
     // Move highlight up or down, wrapping around at the top and bottom and
     // skipping hidden, disabled, and separator entries.
     function step(event, delta) {
-        if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) {
+        const mods = event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
+        const ctrlShift = allowCtrlShiftNavigation && mods === (Qt.ControlModifier | Qt.ShiftModifier)
+        if (!ctrlShift && (mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
             event.accepted = true
             return
         }
