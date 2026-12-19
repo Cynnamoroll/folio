@@ -152,8 +152,8 @@ Rectangle {
     // Rows taken away under the keyboard leave it on the last one.
     onRowsChanged: cursor = Math.max(0, Math.min(cursor, rows.length - 1))
 
-    // Alt+⏎ (or the Menu key) on a drive, a folder of Home or Pinned, or
-    // Recents opens its menu beside it; the files' menu stands aside for it.
+    // Alt+⏎ (or the Menu key) on a drive, a folder of Home or Pinned, Recents, or
+    // a removable plugin item opens its menu beside it; the files' menu stands aside for it.
     readonly property var keyedDrive: activeFocus && cursor >= devicesAt && cursor < pluginsAt
                                       ? driveRows.itemAt(cursor - devicesAt) : null
     readonly property var keyedPlace: !activeFocus ? null
@@ -162,13 +162,28 @@ Rectangle {
     readonly property var keyedView: activeFocus && cursor >= viewsAt && cursor < devicesAt
                                     ? viewRows.itemAt(cursor - viewsAt)
                                     : null
+    readonly property var keyedPluginItem: {
+        if (!activeFocus || cursor < pluginsAt)
+            return null
+        for (let i = 0; i < plugins.sections.length; ++i) {
+            const at = sectionAt(i)
+            const count = plugins.sections[i].rows.length
+            if (cursor >= at && cursor < at + count) {
+                const sec = pluginSections.itemAt(i)
+                const item = sec ? sec.itemRows.itemAt(cursor - at) : null
+                return item && item.dismissMenu && item.dismissText.length > 0 ? item : null
+            }
+        }
+        return null
+    }
     function menuKey(event) {
         return ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.AltModifier))
             || event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))
     }
     Keys.onShortcutOverride: (event) => event.accepted = menuKey(event) &&
         (keyedDrive !== null || keyedPlace !== null ||
-         (keyedView !== null && keyedView.modelData.icon === "recent"))
+         (keyedView !== null && keyedView.modelData.icon === "recent") ||
+         keyedPluginItem !== null)
     // Return has its own handler, which Keys calls before this one.
     Keys.onPressed: (event) => event.accepted = openDriveMenu(event)
     function showPlaceMenu(row, isPinned, near, at, openedWithShift) {
@@ -189,6 +204,8 @@ Rectangle {
                           event.key === Qt.Key_F10 && !!(event.modifiers & Qt.ShiftModifier))
         else if (keyedView && keyedView.modelData.icon === "recent")
             showRecentMenu(keyedView)
+        else if (keyedPluginItem)
+            showDismissMenu(keyedPluginItem, keyedPluginItem)
         else
             return false
         return true
@@ -196,6 +213,10 @@ Rectangle {
     function showRecentMenu(near, at) {
         recentMenuLoader.active = true
         recentMenuLoader.item.show(near, at)
+    }
+    function showDismissMenu(row, near, at) {
+        dismissMenuLoader.active = true
+        dismissMenuLoader.item.show(row, near, at)
     }
 
     Loader {
@@ -257,6 +278,34 @@ Rectangle {
         target: driveMenuLoader.item
         function onOpenRequested(drive) { sidebar.openDrive(drive); sidebar.finish() }
         function onFormatRequested(disk) { if (sidebar.pane) sidebar.pane.openFormat(disk) }
+    }
+
+    Loader {
+        id: dismissMenuLoader
+        objectName: "dismissMenuLoader"
+        active: false
+        visible: false
+        sourceComponent: FolioMenu {
+            id: dismissPopup
+            objectName: "dismissMenu"
+
+            property Item targetRow: null
+            property string actionText: ""
+
+            function show(row, near, at) {
+                targetRow = row
+                actionText = row.dismissText
+                openAt(near, at)
+                currentIndex = 0
+            }
+
+            onTargetRowChanged: if (!targetRow && visible) close()
+
+            FolioMenuItem {
+                text: dismissPopup.actionText
+                onTriggered: if (dismissPopup.targetRow) dismissPopup.targetRow.dismissed()
+            }
+        }
     }
 
     // The deepest place the current folder sits under.
@@ -381,8 +430,10 @@ Rectangle {
             }
         }
         // Optional trailing close button (unpin, or remove a plugin's item), shown
-        // while hovered or on the keyboard's row.
+        // while hovered or on the keyboard's row. Rows with a fuller context menu
+        // of their own turn off `dismissMenu` so right-click only opens their menu.
         property string dismissText
+        property bool dismissMenu: true
         signal dismissed()
         property string status
         property color statusColor
@@ -487,6 +538,11 @@ Rectangle {
             glyph: "close"
             text: row.dismissText
             onClicked: row.dismissed()
+        }
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            enabled: row.dismissMenu && row.dismissText.length > 0
+            onTapped: (point) => sidebar.showDismissMenu(row, null, point.scenePosition)
         }
     }
 
@@ -604,6 +660,7 @@ Rectangle {
                     active: sidebar.activePath === modelData.path
                     onClicked: sidebar.go(modelData.path)
                     dismissText: qsTr("Unpin")
+                    dismissMenu: false
                     onDismissed: places.unpin(pinRow.modelData.path)
 
                     readonly property Item pinOver: pinDrag.active ? sidebar.pinAt(pinDrag.centroid.scenePosition) : null
@@ -767,12 +824,14 @@ Rectangle {
             // Plugins' sections: their items, or the ones opened lately,
             // then the row for the view of them all.
             Repeater {
+                id: pluginSections
                 model: plugins.sections
                 ColumnLayout {
                     id: section
                     required property var modelData
                     required property int index
                     readonly property int at: sidebar.sectionAt(index)
+                    readonly property alias itemRows: pluginItemRows
                     Layout.fillWidth: true
                     spacing: 1
                     SectionLabel {
@@ -782,6 +841,7 @@ Rectangle {
                                        || (!!section.modelData.view && sidebar.activePath === section.modelData.view.path)
                     }
                     Repeater {
+                        id: pluginItemRows
                         model: section.modelData.rows
                         PlaceRow {
                             id: itemRow

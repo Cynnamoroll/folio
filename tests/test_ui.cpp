@@ -8462,6 +8462,169 @@ private slots:
         QVERIFY(!homeDash->isVisible());
         QCOMPARE(buttons->property("columns").toInt(), 4);
     }
+
+    // Compact mode hides the inline close button on sidebar rows, so
+    // dismissible plugin rows expose their removal action via a right-click
+    // menu (and keyboard menu shortcut) without duplicating PlaceMenu on pins.
+    void compactPluginRowsRemoveViaContextMenu()
+    {
+        QTemporaryDir home, pluginDir;
+        QVERIFY(home.isValid() && pluginDir.isValid());
+        const QString pinnedDir = home.filePath("Work/PinnedFolder");
+        QVERIFY(QDir().mkpath(pinnedDir));
+
+        writePlugin(pluginDir.path(), "tailscale",
+                    R"({"folio": 1, "poll": {"command": ["./poll"], "every": 86400},
+                        "section": {"title": "Tailnet", "rows": "opened"},
+                        "view": {"title": "Tailnet", "label": "Machines"}})",
+                    {{"poll", "#!/bin/sh\necho '{\"items\": [{\"id\": \"m1\", \"name\": \"studio\"}, {\"id\": \"m2\", \"name\": \"build\"}]}'\n"}});
+        writePlugin(pluginDir.path(), "fixed",
+                    R"({"folio": 1, "poll": {"command": ["./poll"], "every": 86400},
+                        "section": {"title": "Fixed"}})",
+                    {{"poll", "#!/bin/sh\necho '{\"items\": [{\"id\": \"f1\", \"name\": \"always\"}]}'\n"}});
+
+        Plugins plugins("en", {pluginDir.path()}, home.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.sections().size(), 2);
+        plugins.remember("plugin:tailscale/m1");
+        plugins.remember("plugin:tailscale/m2");
+
+        Backend backend(home.path());
+        backend.setPlugins(&plugins);
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        const QString pinErr = places.pin(pinnedDir);
+        QVERIFY2(pinErr.isEmpty(), qPrintable(pinErr));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), sourceFolder() + "/i18n");
+
+        QmlTestHost host;
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("places", &places);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("plugins", &plugins);
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+
+        QVERIFY2(host.loadData(R"qml(
+            import QtQuick
+            Window {
+                width: 600; height: 640; visible: true
+                Sidebar {
+                    id: sidebar
+                    objectName: "sidebar"
+                    compact: true
+                    width: implicitWidth
+                    height: parent.height
+                    target: backend
+                }
+            }
+        )qml", QUrl(QStringLiteral("qrc:/FolioUI/CompactPluginMenuTest.qml")), true), qPrintable(host.lastError));
+
+        QQuickWindow *window = host.window;
+        QVERIFY(window);
+        auto *sidebar = window->findChild<QQuickItem *>(QStringLiteral("sidebar"));
+        QVERIFY(sidebar);
+        QVERIFY(sidebar->property("compact").toBool());
+
+        auto rowNamed = [&](const QString &text) -> QQuickItem * {
+            return findVisibleItem(sidebar, [&](QQuickItem *it) {
+                return it->property("text").toString() == text
+                       && it->metaObject()->indexOfProperty("dismissText") >= 0
+                       && it->width() > 0 && it->height() > 0;
+            });
+        };
+        auto *dismissLoader = sidebar->findChild<QQuickItem *>(QStringLiteral("dismissMenuLoader"));
+        QVERIFY(dismissLoader);
+        QVERIFY(!dismissLoader->property("active").toBool());
+
+        QQuickItem *placeLoader = nullptr;
+        for (QQuickItem *child : sidebar->findChildren<QQuickItem *>()) {
+            if (child->property("source").toUrl().toString().endsWith(QLatin1String("PlaceMenu.qml"))) {
+                placeLoader = child;
+                break;
+            }
+        }
+        QVERIFY(placeLoader);
+
+        QQuickItem *studioRow = nullptr;
+        QQuickItem *buildRow = nullptr;
+        QQuickItem *alwaysRow = nullptr;
+        QQuickItem *machinesRow = nullptr;
+        QQuickItem *pinRow = nullptr;
+        QTRY_VERIFY((studioRow = rowNamed(QStringLiteral("studio"))) != nullptr
+                    && (buildRow = rowNamed(QStringLiteral("build"))) != nullptr
+                    && (alwaysRow = rowNamed(QStringLiteral("always"))) != nullptr
+                    && (machinesRow = rowNamed(QStringLiteral("Machines"))) != nullptr
+                    && (pinRow = rowNamed(QStringLiteral("PinnedFolder"))) != nullptr);
+
+        auto centerOf = [](QQuickItem *item) {
+            return item->mapToScene(QPointF(item->width() / 2.0, item->height() / 2.0)).toPoint();
+        };
+
+        // 1. In compact mode the inline close button stays hidden; right-clicking
+        // a forgettable plugin row opens the dismiss menu and removes the item.
+        QQuickItem *studioDismissBtn = findChildProp(studioRow, "glyph", QStringLiteral("close"));
+        QVERIFY(studioDismissBtn);
+        QTest::mouseMove(window, QPoint(window->width() - 10, window->height() - 10));
+        QTest::mouseMove(window, centerOf(studioRow));
+        QTRY_VERIFY(studioRow->property("pointerHovered").toBool());
+        QVERIFY(!studioDismissBtn->isVisible());
+
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, centerOf(studioRow));
+        QTRY_VERIFY(dismissLoader->property("active").toBool());
+        QObject *dismissMenu = dismissLoader->property("item").value<QObject *>();
+        QVERIFY(dismissMenu);
+        QTRY_VERIFY(dismissMenu->property("opened").toBool());
+        QQuickItem *removeEntry = menuItemAt(dismissMenu, 0);
+        QVERIFY(removeEntry);
+        QCOMPARE(removeEntry->property("text").toString(), QStringLiteral("Remove from the sidebar"));
+
+        clickMenuItem(window, dismissMenu, 0);
+        QTRY_VERIFY(!dismissMenu->property("visible").toBool());
+        QTRY_VERIFY(!plugins.opened(QStringLiteral("tailscale")).contains(QStringLiteral("m1")));
+        QTRY_VERIFY(rowNamed(QStringLiteral("studio")) == nullptr);
+        QTRY_VERIFY(rowNamed(QStringLiteral("build")) != nullptr);
+
+        // 2. Non-forgettable plugin rows and plugin view rows do not open the dismiss menu.
+        // Re-fetch after plugins.forget() rebuilt the plugin Repeater delegates.
+        QTRY_VERIFY((alwaysRow = rowNamed(QStringLiteral("always"))) != nullptr
+                    && (machinesRow = rowNamed(QStringLiteral("Machines"))) != nullptr);
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, centerOf(alwaysRow));
+        QCoreApplication::processEvents();
+        QVERIFY(!dismissMenu->property("visible").toBool());
+
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, centerOf(machinesRow));
+        QCoreApplication::processEvents();
+        QVERIFY(!dismissMenu->property("visible").toBool());
+
+        // 3. Pinned rows keep their own PlaceMenu and do not also open the dismiss menu.
+        pinRow = rowNamed(QStringLiteral("PinnedFolder"));
+        QVERIFY(pinRow);
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, centerOf(pinRow));
+        QTRY_VERIFY(placeLoader->property("active").toBool());
+        QObject *placeMenu = placeLoader->property("item").value<QObject *>();
+        QVERIFY(placeMenu);
+        QTRY_VERIFY(placeMenu->property("visible").toBool());
+        QVERIFY(!dismissMenu->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(placeMenu, "close"));
+        QTRY_VERIFY(!placeMenu->property("visible").toBool());
+
+        // 4. Keyboard menu shortcut opens the dismiss menu on a forgettable plugin row.
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        QTRY_VERIFY(sidebar->hasActiveFocus());
+        buildRow = rowNamed(QStringLiteral("build"));
+        QVERIFY(buildRow);
+        sidebar->setProperty("cursor", buildRow->property("rowIndex").toInt());
+        QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+        QTRY_VERIFY(dismissMenu->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!dismissMenu->property("visible").toBool());
+        QTRY_VERIFY(!plugins.opened(QStringLiteral("tailscale")).contains(QStringLiteral("m2")));
+        QTRY_VERIFY(rowNamed(QStringLiteral("build")) == nullptr);
+
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+    }
 };
 
 QTEST_MAIN(UiTests)
