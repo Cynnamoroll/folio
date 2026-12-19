@@ -229,9 +229,11 @@ private:
     void showPluginRows(bool keep);
     // Asks plugins about the item described; false when nothing's coming.
     bool askPlugins();
-    // Asks plugins for the current folder's path-bar status. While `keep`,
-    // matching plugins keep what they showed until their new answer arrives.
-    void askLocation(bool keep);
+    // Asks plugins for the current folder's path-bar status (or only
+    // `onlyPlugin` when non-empty, leaving other plugins' in-flight lookups
+    // untouched). While `keep`, matching plugins keep what they showed until
+    // their new answer arrives.
+    void askLocation(bool keep, const QString &onlyPlugin = {});
     void showLocation();
     // A GVfs mount's name on screen: its plugin item's name, or its host.
     QString mountName(const QString &mount) const;

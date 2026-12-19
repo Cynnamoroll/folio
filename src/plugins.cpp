@@ -678,7 +678,7 @@ void Plugins::apply(const QList<Manifest> &manifests) {
     rebuild();
     // Read anew, the plugins' details and location commands and catalogs may be others.
     emit detailsChanged();
-    emit locationsChanged(locationReload);
+    emit locationsChanged(locationReload, {});
 }
 
 const Plugins::Manifest *Plugins::manifest(const QString &plugin) const {
@@ -740,7 +740,7 @@ void Plugins::poll(const QString &plugin) {
             }
             if (!now->location.isEmpty()) {
                 ++*locationGeneration(plugin);
-                emit locationsChanged(true);
+                emit locationsChanged(true, plugin);
             }
         }
         rebuild();
@@ -995,7 +995,8 @@ QString Plugins::formatLocation(const QHash<QString, QJsonValue> &answers) const
 }
 
 QStringList Plugins::locate(const QString &path, const std::function<bool()> &wanted,
-                            const std::function<void(const QString &plugin, const QJsonValue &value)> &done) {
+                            const std::function<void(const QString &plugin, const QJsonValue &value)> &done,
+                            const QString &onlyPlugin) {
     if (!path.startsWith('/'))
         return {};
     const QString clean = QDir::cleanPath(path);
@@ -1005,7 +1006,7 @@ QStringList Plugins::locate(const QString &path, const std::function<bool()> &wa
     };
     QStringList asked;
     for (const Manifest &m : std::as_const(m_manifests)) {
-        if (m.location.isEmpty() || !underAny(m.locationUnder, clean))
+        if ((!onlyPlugin.isEmpty() && m.id != onlyPlugin) || m.location.isEmpty() || !underAny(m.locationUnder, clean))
             continue;
         asked << m.id;
         const auto generationToken = locationGeneration(m.id);
@@ -1160,7 +1161,7 @@ void Plugins::act(const Manifest &plugin, const QString &key, const QString &lab
             poll(plugin.id);
             if (const Manifest *now = manifest(plugin.id); now && now->poll.isEmpty() && !now->location.isEmpty()) {
                 ++*locationGeneration(plugin.id);
-                emit locationsChanged(true);
+                emit locationsChanged(true, plugin.id);
             }
             next(key);
         });

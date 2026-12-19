@@ -2045,6 +2045,53 @@ private slots:
         plugins.refresh();
         QTRY_COMPARE(right.locationStatus(), QString());
     }
+
+    void pluginLocationsOfOthersSurviveAPollChange()
+    {
+        // A plugin whose poll says something new refreshes only its own
+        // location status; another plugin's in-flight location command finishes
+        // uninterrupted without being cancelled or run twice.
+        QTemporaryDir folder, root;
+        QVERIFY(folder.isValid() && root.isValid());
+        const QString repo = root.filePath("repo");
+        QVERIFY(QDir().mkpath(repo));
+
+        writePlugin(folder.path(), "notes", R"({"folio": 1, "location": {"command": ["./here"]}})",
+                    {{"here", "#!/bin/sh\necho \"$1\" >> asked\ntouch started\nsleep 0.8\necho 'notes-ready'\n"}});
+        writePlugin(folder.path(), "pulse",
+                    R"({"folio": 1, "poll": {"command": ["cat", "state"], "every": 86400},
+                        "actions": [{"id": "bump", "label": "Bump", "command": ["./bump"]}],
+                        "location": {"command": ["./here"]}})",
+                    {{"state", "{\"actions\": [\"bump\"]}"},
+                     {"bump", "#!/bin/sh\necho synced > word\necho '{\"actions\": [\"bump\"], \"places\": []}' > state\n"},
+                     {"here", "#!/bin/sh\ncat word 2>/dev/null || echo waiting\n"}});
+
+        Plugins plugins("en", {folder.path()}, root.filePath("folio.conf"));
+        // Wait until `pulse`'s initial poll has finished so `bump` triggers a fresh poll.
+        QTRY_COMPARE(plugins.actionsFor({repo}).size(), 1);
+        QSignalSpy changed(&plugins, &Plugins::locationsChanged);
+
+        Backend backend(root.path());
+        backend.setPlugins(&plugins);
+        backend.navigate(repo);
+
+        // Wait until `pulse` has answered and `notes` is confirmed in-flight.
+        QTRY_COMPARE(backend.locationStatus(), QStringLiteral("waiting"));
+        QTRY_VERIFY(QFileInfo::exists(folder.filePath("notes/started")));
+
+        // A poll change in `pulse` emits only `pulse` and updates its status
+        // without canceling or restarting `notes`.
+        changed.clear();
+        backend.perform("pulse", "bump", {repo});
+        QVERIFY(changed.wait(3000));
+        QCOMPARE(changed.last().at(0).toBool(), true);
+        QCOMPARE(changed.last().at(1).toString(), QStringLiteral("pulse"));
+        QTRY_COMPARE(backend.locationStatus(), QStringLiteral("notes-ready · synced"));
+
+        QFile asked(folder.filePath("notes/asked"));
+        QVERIFY(asked.open(QIODevice::ReadOnly));
+        QCOMPARE(asked.readAll().count('\n'), 1);
+    }
 };
 
 QTEST_MAIN(PluginsTests)

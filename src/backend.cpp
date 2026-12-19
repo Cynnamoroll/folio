@@ -481,9 +481,9 @@ void Backend::setPlugins(Plugins *plugins) {
     // A view's title and a mount's name come from the plugins.
     connect(plugins, &Plugins::changed, this, &Backend::placeChanged);
     connect(plugins, &Plugins::detailsChanged, this, [this] { showPluginRows(askPlugins()); });
-    connect(plugins, &Plugins::locationsChanged, this, [this](bool reload) {
+    connect(plugins, &Plugins::locationsChanged, this, [this](bool reload, const QString &plugin) {
         if (reload)
-            askLocation(true);
+            askLocation(true, plugin);
         else
             showLocation();
     });
@@ -914,15 +914,17 @@ void Backend::showLocation() {
     emit locationStatusChanged();
 }
 
-void Backend::askLocation(bool keep) {
-    const quint64 generation = ++*m_locating;
+void Backend::askLocation(bool keep, const QString &onlyPlugin) {
     const QString folder = path();
     if (!m_plugins || !folder.startsWith('/') || FileOps::inTrash(folder)) {
+        if (onlyPlugin.isEmpty())
+            ++*m_locating;
         m_locationValues.clear();
         showLocation();
         return;
     }
-    if (!keep) {
+    const quint64 generation = onlyPlugin.isEmpty() ? ++*m_locating : m_locating->load();
+    if (!keep && onlyPlugin.isEmpty()) {
         m_locationValues.clear();
         showLocation();
     }
@@ -937,9 +939,13 @@ void Backend::askLocation(bool keep) {
             else
                 self->m_locationValues.insert(plugin, value);
             self->showLocation();
-        });
+        },
+        onlyPlugin);
     if (keep) {
-        m_locationValues.removeIf([&](const auto &it) { return !asked.contains(it.key()); });
+        if (onlyPlugin.isEmpty())
+            m_locationValues.removeIf([&](const auto &it) { return !asked.contains(it.key()); });
+        else if (asked.isEmpty())
+            m_locationValues.remove(onlyPlugin);
         showLocation();
     }
 }

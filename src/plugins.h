@@ -152,13 +152,14 @@ public:
     // Translates the raw per-plugin location answers (plugin id -> string or
     // [template, values...]) in plugin id order, joining non-empty ones with " · ".
     QString formatLocation(const QHash<QString, QJsonValue> &answers) const;
-    // Runs every plugin's location command that applies to `path`, calling
-    // `done` with each plugin's id and parsed value as it answers. Returns the
-    // ids of the plugins asked. One whose turn comes (or while it runs) once
-    // `wanted` (asked off the UI thread) says the folder has moved on is
-    // skipped or ended.
+    // Runs every plugin's location command that applies to `path` (or only
+    // `onlyPlugin` when non-empty), calling `done` with each plugin's id and
+    // parsed value as it answers. Returns the ids of the plugins asked. One
+    // whose turn comes (or while it runs) once `wanted` (asked off the UI
+    // thread) says the folder has moved on is skipped or ended.
     QStringList locate(const QString &path, const std::function<bool()> &wanted,
-                       const std::function<void(const QString &plugin, const QJsonValue &value)> &done);
+                       const std::function<void(const QString &plugin, const QJsonValue &value)> &done,
+                       const QString &onlyPlugin = {});
     // Runs an item's run command, the same way.
     void run(const QString &itemPath, const Done &done);
 
@@ -218,8 +219,9 @@ signals:
     void detailsChanged();
     // What plugins say about the folder shown may have changed (`reload` true
     // on F5, a changed manifest, or a poll/action change; false when only the
-    // language changed and kept answers just need re-translating).
-    void locationsChanged(bool reload);
+    // language changed and kept answers just need re-translating). When `plugin`
+    // is non-empty, only that plugin needs re-asking.
+    void locationsChanged(bool reload, const QString &plugin);
 
 private:
     void reload(bool pollAll);
