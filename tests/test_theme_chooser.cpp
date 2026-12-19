@@ -3439,8 +3439,11 @@ private slots:
         QVERIFY(home.isValid() && cfgDir.isValid());
         const QString longFolder = QStringLiteral("Quarterly Financial Planning Archive 2026");
         const QString longFile = QStringLiteral("Annual-Consolidated-Statement-Final-Revision-2026.txt");
-        QVERIFY(QDir(home.path()).mkpath(longFolder + "/Nested/Deep"));
-        write(home.filePath(longFolder + "/Nested/Deep/inner.txt"), "inside");
+        const QString nestedFolder = QStringLiteral("Nested");
+        const QString deepFolder = QStringLiteral("Deep");
+        const QString deepFile = QStringLiteral("deeply-nested-quarterly-summary-2026.txt");
+        QVERIFY(QDir(home.path()).mkpath(longFolder + "/" + nestedFolder + "/" + deepFolder));
+        write(home.filePath(longFolder + "/" + nestedFolder + "/" + deepFolder + "/" + deepFile), "inside");
         write(home.filePath(longFile), "hello world");
 
         const auto configEnv = envGuard("XDG_CONFIG_HOME", cfgDir.path());
@@ -3597,6 +3600,42 @@ private slots:
             verifyRowGeometry(listFile, longFile, scale, 172.0, expectedRowHeight, "list-narrow-file");
             if (QTest::currentTestFailed())
                 return;
+
+            // Expanded tree rows at growing indentation must still stay within narrow row bounds.
+            host.root->setProperty("viewWidth", 260);
+            QTRY_COMPARE(listView->width(), 260.0);
+            const QString longFolderPath = home.filePath(longFolder);
+            const QString nestedPath = longFolderPath + "/" + nestedFolder;
+            const QString deepPath = nestedPath + "/" + deepFolder;
+            const QString deepFilePath = deepPath + "/" + deepFile;
+            const int folderIdx = backend.folder()->indexOfPath(longFolderPath);
+            QVERIFY(folderIdx >= 0);
+            backend.folder()->setExpanded(folderIdx, true);
+            QTRY_VERIFY(backend.folder()->indexOfPath(nestedPath) >= 0);
+            backend.folder()->setExpanded(backend.folder()->indexOfPath(nestedPath), true);
+            QTRY_VERIFY(backend.folder()->indexOfPath(deepPath) >= 0);
+            backend.folder()->setExpanded(backend.folder()->indexOfPath(deepPath), true);
+            QTRY_VERIFY(backend.folder()->indexOfPath(deepFilePath) >= 0);
+            QQuickItem *nestedRow = nullptr;
+            QQuickItem *deepRow = nullptr;
+            QQuickItem *deepFileRow = nullptr;
+            QTRY_VERIFY((nestedRow = findRowByName(listView, nestedFolder)) != nullptr);
+            QTRY_VERIFY((deepRow = findRowByName(listView, deepFolder)) != nullptr);
+            QTRY_VERIFY((deepFileRow = findRowByName(listView, deepFile)) != nullptr);
+            QCOMPARE(nestedRow->property("depth").toInt(), 1);
+            QCOMPARE(deepRow->property("depth").toInt(), 2);
+            QCOMPARE(deepFileRow->property("depth").toInt(), 3);
+            verifyRowGeometry(nestedRow, nestedFolder, scale, 260.0, expectedRowHeight, "list-narrow-nested");
+            if (QTest::currentTestFailed())
+                return;
+            verifyRowGeometry(deepRow, deepFolder, scale, 260.0, expectedRowHeight, "list-narrow-deep");
+            if (QTest::currentTestFailed())
+                return;
+            verifyRowGeometry(deepFileRow, deepFile, scale, 260.0, expectedRowHeight, "list-narrow-deep-file");
+            if (QTest::currentTestFailed())
+                return;
+            backend.folder()->collapseAll();
+            QTRY_COMPARE(backend.folder()->count(), 2);
 
             // Compact zoom (0.75) still fits scaled text vertically without clipping.
             host.root->setProperty("viewWidth", 900);
