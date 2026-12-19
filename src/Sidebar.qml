@@ -13,6 +13,9 @@ Rectangle {
     // A long sidebar scrolls inside itself instead of spilling over the
     // status bar below it.
     clip: true
+    // In narrow windows the sidebar collapses to an icon rail.
+    property bool compact: false
+    implicitWidth: Math.round((compact ? 52 : 190) * theme.textScale)
 
     // Keyboard: Tab moves here from the files and back. ↑ ↓ move between
     // rows, ⏎ (or →, toward the files) opens one and hands the keyboard
@@ -304,14 +307,46 @@ Rectangle {
         }
     }
 
-    component SectionLabel: FolioText {
-        Layout.topMargin: 21
-        Layout.leftMargin: 14
-        Layout.bottomMargin: 6
-        color: theme.secondaryForeground
-        size: 11
-        font.letterSpacing: 1.3
-        font.capitalization: Font.AllUppercase
+    component SectionLabel: Item {
+        id: header
+        property string text
+        property color color: theme.secondaryForeground
+        property bool activeSection: false
+        property bool first: false
+
+        Layout.fillWidth: true
+        Layout.topMargin: first ? 0 : (sidebar.compact ? 8 : 21)
+        Layout.leftMargin: sidebar.compact ? 0 : 14
+        Layout.bottomMargin: sidebar.compact ? 4 : 6
+        implicitWidth: sidebar.compact ? dash.width : labelText.implicitWidth
+        implicitHeight: sidebar.compact ? Math.round(16 * theme.textScale) : labelText.implicitHeight
+        Accessible.name: text
+
+        FolioText {
+            id: labelText
+            objectName: "sectionLabel"
+            anchors.fill: parent
+            visible: !sidebar.compact
+            horizontalAlignment: Text.AlignLeft
+            text: header.text
+            color: header.color
+            size: 11
+            font.letterSpacing: 1.3
+            font.capitalization: Font.AllUppercase
+            elide: Text.ElideRight
+        }
+        Rectangle {
+            id: dash
+            objectName: "sectionDash"
+            visible: sidebar.compact
+            anchors.centerIn: parent
+            width: Math.round(18 * theme.textScale)
+            height: 2
+            radius: 1
+            color: header.activeSection ? theme.accent
+                 : Qt.colorEqual(header.color, theme.secondaryForeground) ? Qt.alpha(theme.secondaryForeground, 0.45)
+                 : header.color
+        }
     }
 
     component PlaceRow: AbstractButton {
@@ -362,14 +397,22 @@ Rectangle {
         readonly property var mark: dropPath.length > 0 ? plugins.marks[dropPath] : undefined
 
         Layout.fillWidth: true
-        implicitHeight: detail.length > 0
+        implicitHeight: !sidebar.compact && detail.length > 0
                         ? Math.max(44, Math.round(40 * theme.textScale), Math.ceil(implicitContentHeight) + 8)
                         : Math.max(34, Math.round(28 * theme.textScale), Math.ceil(implicitContentHeight) + 8)
-        leftPadding: mirrored ? endPadding : 14
-        rightPadding: mirrored ? 14 : endPadding
+        leftPadding: sidebar.compact ? 0 : (mirrored ? endPadding : 14)
+        rightPadding: sidebar.compact ? 0 : (mirrored ? 14 : endPadding)
         hoverEnabled: true
         focusPolicy: Qt.NoFocus
         Accessible.name: text
+
+        FolioToolTip {
+            objectName: "placeToolTip"
+            visible: sidebar.compact && row.pointerHovered && row.text.length > 0
+            text: row.text
+            x: row.mirrored ? -width - 8 : row.width + 8
+            y: Math.round((row.height - height) / 2)
+        }
 
         background: Rectangle {
             radius: Math.min(4, theme.radius)
@@ -387,16 +430,21 @@ Rectangle {
             onOpened: row.clicked()
         }
         contentItem: RowLayout {
-            spacing: 14
+            spacing: sidebar.compact ? 0 : 14
+            Item { visible: sidebar.compact; Layout.fillWidth: true }
             // Kept in its place, but empty, while the row shows a button
             // over it. A plugin's mark can give the row an icon of its own.
             Glyph {
+                objectName: "placeGlyph"
                 name: row.mark && row.mark.icon ? row.mark.icon : row.glyph
                 opacity: !row.glyph ? 0 : row.dimmed && !row.pointerHovered && !row.keyed ? 0.65 : 1
                 color: row.active ? theme.brightForeground
                      : row.dimmed && !row.pointerHovered && !row.keyed ? theme.secondaryForeground : theme.foreground
             }
+            Item { visible: sidebar.compact; Layout.fillWidth: true }
             ColumnLayout {
+                objectName: "placeLabels"
+                visible: !sidebar.compact
                 Layout.fillWidth: true
                 spacing: 2
                 // Set, so that they're mirrored: left as they are, Latin
@@ -420,8 +468,9 @@ Rectangle {
                 }
             }
             FolioText {
+                objectName: "placeStatus"
                 readonly property string said: row.mark ? row.mark.status : row.status
-                visible: said.length > 0
+                visible: !sidebar.compact && said.length > 0
                 text: said
                 color: !row.mark ? row.statusColor : row.mark.tone === "error" ? theme.red
                      : row.mark.tone === "warning" ? theme.yellow : theme.secondaryForeground
@@ -434,7 +483,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             implicitWidth: Math.round(28 * theme.textScale)
             implicitHeight: Math.round(28 * theme.textScale)
-            visible: row.dismissText.length > 0 && (row.pointerHovered || pointerHovered || row.keyed)
+            visible: !sidebar.compact && row.dismissText.length > 0 && (row.pointerHovered || pointerHovered || row.keyed)
             glyph: "close"
             text: row.dismissText
             onClicked: row.dismissed()
@@ -456,7 +505,7 @@ Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 12
-        sourceComponent: ViewButtons { pane: sidebar.pane }
+        sourceComponent: ViewButtons { pane: sidebar.pane; compact: sidebar.compact }
     }
 
     // Rows scrolling off the bottom fade out above the buttons.
@@ -486,20 +535,31 @@ Rectangle {
 
         ColumnLayout {
             id: column
-            x: 12
+            x: sidebar.compact ? 6 : 12
             y: 20
-            width: sidebar.width - 24
+            width: sidebar.width - x * 2
             spacing: 1
 
             // The section's label is home itself: click it to go there.
             SectionLabel {
-                Layout.topMargin: 0
+                id: homeSection
+                objectName: "homeSection"
+                first: true
                 text: qsTr("Home")
+                activeSection: sidebar.target.path === places.home
+                               || places.places.some(p => p.path === sidebar.activePath)
                 color: sidebar.target.path === places.home ? theme.accent
                      : homeHover.hovered && InputMode.pointer ? theme.foreground : theme.secondaryForeground
                 Accessible.role: Accessible.Button
                 HoverHandler { id: homeHover; cursorShape: Qt.PointingHandCursor }
                 TapHandler { onTapped: sidebar.go(places.home) }
+                FolioToolTip {
+                    objectName: "homeToolTip"
+                    visible: sidebar.compact && homeHover.hovered && InputMode.pointer
+                    text: qsTr("Home")
+                    x: homeSection.LayoutMirroring.enabled ? -width - 8 : homeSection.width + 8
+                    y: Math.round((homeSection.height - height) / 2)
+                }
             }
             Repeater {
                 id: homeRows
@@ -524,7 +584,12 @@ Rectangle {
             // Pinned folders from anywhere, kept in Folio's bookmarks. While a
             // folder is dragged over the sidebar, the section shows (even
             // empty) as the place to drop it.
-            SectionLabel { text: qsTr("Pinned"); visible: places.pinned.length > 0 || sidebar.dragging }
+            SectionLabel {
+                objectName: "pinnedSection"
+                text: qsTr("Pinned")
+                visible: places.pinned.length > 0 || sidebar.dragging
+                activeSection: places.pinned.some(p => p.path === sidebar.activePath)
+            }
             Repeater {
                 id: pinRows
                 model: places.pinned
@@ -575,7 +640,9 @@ Rectangle {
             }
             Rectangle {
                 Layout.fillWidth: true
-                implicitHeight: Math.max(34, Math.round(28 * theme.textScale), Math.ceil(dropPinLabel.implicitHeight) + 10)
+                implicitHeight: sidebar.compact
+                    ? Math.max(34, Math.round(28 * theme.textScale))
+                    : Math.max(34, Math.round(28 * theme.textScale), Math.ceil(dropPinLabel.implicitHeight) + 10)
                 visible: sidebar.dragging
                 color: Qt.alpha(theme.accent, pinDrop.containsDrag ? 0.22 : 0.08)
                 border.width: pinDrop.containsDrag ? 2 : 1
@@ -584,9 +651,9 @@ Rectangle {
                 FolioText {
                     id: dropPinLabel
                     anchors.centerIn: parent
-                    text: qsTr("Drop to pin")
+                    text: sidebar.compact ? "+" : qsTr("Drop to pin")
                     color: theme.accent
-                    size: 12
+                    size: sidebar.compact ? 16 : 12
                 }
                 DropArea {
                     id: pinDrop
@@ -604,7 +671,11 @@ Rectangle {
             }
 
             // Views: lists that aren't a folder of their own.
-            SectionLabel { text: qsTr("Views") }
+            SectionLabel {
+                objectName: "viewsSection"
+                text: qsTr("Views")
+                activeSection: places.views.some(p => p.path === sidebar.activePath)
+            }
             Repeater {
                 id: viewRows
                 model: places.views
@@ -630,7 +701,12 @@ Rectangle {
             // room for it, and while it's hovered or has the keyboard its icon
             // becomes the button that ejects (or mounts) it. Right-clicked, it
             // has a menu of what else can be done to it.
-            SectionLabel { text: qsTr("Devices"); visible: places.devices.length > 0 }
+            SectionLabel {
+                objectName: "devicesSection"
+                text: qsTr("Devices")
+                visible: places.devices.length > 0
+                activeSection: places.devices.some(d => !!d.path && d.path === sidebar.activePath)
+            }
             Repeater {
                 id: driveRows
                 model: places.devices
@@ -669,7 +745,7 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         implicitWidth: Math.round(28 * theme.textScale)
                         implicitHeight: Math.round(28 * theme.textScale)
-                        visible: !driveRow.mounting && (driveRow.unmounted || driveRow.modelData.release !== "")
+                        visible: !sidebar.compact && !driveRow.mounting && (driveRow.unmounted || driveRow.modelData.release !== "")
                                  && (driveRow.pointerHovered || pointerHovered || driveRow.keyed)
                         glyph: driveRow.unmounted ? "mount" : "eject"
                         text: driveRow.unmounted ? qsTr("Mount")
@@ -681,7 +757,7 @@ Rectangle {
                     Spinner {
                         id: mountingSpinner
                         objectName: "mountSpinner"
-                        anchors.centerIn: eject
+                        anchors.centerIn: sidebar.compact ? parent : eject
                         visible: driveRow.mounting
                         color: theme.foreground
                     }
@@ -699,7 +775,12 @@ Rectangle {
                     readonly property int at: sidebar.sectionAt(index)
                     Layout.fillWidth: true
                     spacing: 1
-                    SectionLabel { text: section.modelData.title }
+                    SectionLabel {
+                        objectName: "pluginSection"
+                        text: section.modelData.title
+                        activeSection: section.modelData.rows.some(r => sidebar.inside(r.root))
+                                       || (!!section.modelData.view && sidebar.activePath === section.modelData.view.path)
+                    }
                     Repeater {
                         model: section.modelData.rows
                         PlaceRow {
