@@ -38,10 +38,9 @@ FolioMenu {
     // onFolder beside the folder property never updated.
     readonly property bool forItem: !!target && target.path !== undefined
     readonly property bool forFolder: forItem && target.isDir === true
-    // Empty space in a real folder (not the trash, Recents, a search or a
-    // plugin's view), for plugin actions that opt in.
+    // Empty space in a real folder (not the trash, Recents or a plugin's
+    // view), for plugin actions that opt in.
     readonly property bool forEmptyFolder: !forItem && !trashView && folder.startsWith("/")
-                                           && !(folder === backend.path && !!backend.folder.query)
     // What plugins' actions run on: the selected items, or the current folder
     // when opened on empty space.
     readonly property var actionPaths: forItem ? paths : [folder]

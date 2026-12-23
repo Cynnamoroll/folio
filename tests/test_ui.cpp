@@ -1782,18 +1782,24 @@ private slots:
         QTRY_VERIFY(!menu->property("visible").toBool());
         QTRY_COMPARE(QString::fromUtf8(contents(pluginsDir.filePath("alpha/ran-share"))), "share||" + populatedDir);
 
-        // 4. Active search view stays excluded on empty space.
+        // 4. Empty space in a searched real folder offers opted-in actions and
+        // passes the searched folder's path.
         backend.folder()->setQuery("notes");
         QTRY_VERIFY(!backend.folder()->loading() && backend.folder()->count() == 1);
         rightClickEmpty();
         QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("forItem").toBool(), false);
         const QStringList searchEntries = visibleEntries(menu);
-        QVERIFY(!searchEntries.contains("New Note"));
-        QVERIFY(!searchEntries.contains("Create"));
-        QVERIFY(!searchEntries.contains("Share"));
+        QVERIFY(searchEntries.contains("New Note"));
+        QVERIFY(searchEntries.contains("Create"));
+        QVERIFY(searchEntries.contains("Share"));
         QVERIFY(!searchEntries.contains("Item Only"));
+        QQuickItem *searchPlain = findEntry(menu, "New Note");
+        QVERIFY(searchPlain);
+        QVERIFY(QMetaObject::invokeMethod(searchPlain, "triggered"));
         QVERIFY(QMetaObject::invokeMethod(menu, "close"));
         QTRY_VERIFY(!menu->property("visible").toBool());
+        QTRY_COMPARE(QString::fromUtf8(contents(pluginsDir.filePath("alpha/ran-plain"))), "plain||" + populatedDir);
         backend.folder()->setQuery({});
 
         // 5. Trash stays excluded on empty space.

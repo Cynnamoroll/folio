@@ -141,12 +141,16 @@ QString whyNot(const Plugins::Run &run) {
 }
 
 // Whether the file or folder at `path`, of type `mime`, is inside one of
-// the folders `under` and of one of the `types`, either list matching
-// anything when empty. A type matches the types its type is a kind of too,
-// so text/plain takes a C file.
-bool fits(const QStringList &under, const QStringList &types, const QString &path, const QString &mime) {
+// the folders `under` (or is one itself when `includeRoot` is true) and of
+// one of the `types`, either list matching anything when empty. A type
+// matches the types its type is a kind of too, so text/plain takes a C file.
+bool fits(const QStringList &under, const QStringList &types, const QString &path, const QString &mime,
+          bool includeRoot = false) {
+    const QString cleanPath = QDir::cleanPath(path);
     const bool inside = under.isEmpty() || std::any_of(under.begin(), under.end(), [&](const QString &folder) {
-        return path.startsWith(QDir::cleanPath(Plugins::expand(folder)) + "/");
+        const QString root = QDir::cleanPath(Plugins::expand(folder));
+        const QString prefix = root == "/" ? QStringLiteral("/") : root + '/';
+        return (includeRoot && cleanPath == root) || cleanPath.startsWith(prefix);
     });
     if (!inside || types.isEmpty())
         return inside;
@@ -791,7 +795,7 @@ QVariantList Plugins::actionsFor(const QStringList &paths, bool empty) const {
     const bool folders = mimes.contains("inode/directory");
     auto applies = [&](const Action &action) {
         for (qsizetype i = 0; i < paths.size(); ++i)
-            if (!fits(action.under, action.types, paths[i], mimes[i]))
+            if (!fits(action.under, action.types, paths[i], mimes[i], empty))
                 return false;
         return true;
     };

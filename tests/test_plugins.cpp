@@ -635,17 +635,22 @@ private slots:
             return list;
         };
 
-        // On empty space inside repo/sub: only opted-in actions that apply to
-        // a directory (and pass under, types, files, and poll availability) show,
-        // plain entries first and submenus after, translated.
+        // On empty space inside repo/sub or repo itself: only opted-in actions
+        // that apply to a directory (and pass under, types, files, and poll
+        // availability) show, plain entries first and submenus after, translated.
+        // Standing in the listed `under` folder itself counts as inside.
         QTRY_COMPARE(actions({sub}, true),
                      QStringList({"main:Open Here", "share:Share Folder", "main:Opret", "share:Send Folder"}));
-        // Inside repo itself or outside repo, the `under: [repo/]` action is excluded.
-        QCOMPARE(actions({repo}, true), QStringList({"share:Share Folder", "main:Opret", "share:Send Folder"}));
+        QCOMPARE(actions({repo}, true),
+                 QStringList({"main:Open Here", "share:Share Folder", "main:Opret", "share:Send Folder"}));
+        // Outside repo, the `under: [repo/]` action is excluded.
         QCOMPARE(actions({other}, true), QStringList({"share:Share Folder", "main:Opret", "share:Send Folder"}));
 
         // On selected items (`empty = false`), non-opted-in actions still show,
-        // while `types: ["inode/directory"]` and `single: true` restrict `create`.
+        // `under: [repo/]` excludes `repo` itself when selected as an item, and
+        // `types: ["inode/directory"]` and `single: true` restrict `create`.
+        QCOMPARE(actions({repo}, false),
+                 QStringList({"main:Item Only", "share:Share Folder", "main:Opret", "share:Send Folder"}));
         QCOMPARE(actions({sub}, false),
                  QStringList({"main:Open Here", "main:Item Only", "share:Share Folder", "main:Opret", "share:Send Folder"}));
         QCOMPARE(actions({note}, false),
