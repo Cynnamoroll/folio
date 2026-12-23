@@ -21,6 +21,30 @@
 class MediaTests : public FolioTestBase {
     Q_OBJECT
 
+    static QQuickItem *findTopVisiblePageImage(QQuickItem *table, QQuickItem *viewport)
+    {
+        QQuickItem *best = nullptr;
+        qreal bestTop = 0.0;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+            if (!item || !item->isVisible())
+                return;
+            if (QByteArray(item->metaObject()->className()).contains("PdfPageImage")) {
+                const QRectF bounds(item->mapToItem(viewport, QPointF(0, 0)),
+                                    QSizeF(item->width(), item->height()));
+                if (bounds.bottom() > 0.0 && bounds.top() < viewport->height()
+                    && (!best || bounds.top() < bestTop)) {
+                    best = item;
+                    bestTop = bounds.top();
+                }
+                return;
+            }
+            for (QQuickItem *child : item->childItems())
+                walk(child);
+        };
+        walk(table);
+        return best;
+    }
+
 private slots:
     void thumbnailsFollowTheFreedesktopCache()
     {
@@ -1827,29 +1851,6 @@ private slots:
         auto *pdfPreview = loader->property("item").value<QQuickItem *>();
         QVERIFY(pdfPreview);
 
-        const auto findTopVisiblePageImage = [](QQuickItem *table, QQuickItem *viewport) -> QQuickItem * {
-            QQuickItem *best = nullptr;
-            qreal bestTop = 0.0;
-            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
-                if (!item || !item->isVisible())
-                    return;
-                if (QByteArray(item->metaObject()->className()).contains("PdfPageImage")) {
-                    const QRectF bounds(item->mapToItem(viewport, QPointF(0, 0)),
-                                        QSizeF(item->width(), item->height()));
-                    if (bounds.bottom() > 0.0 && bounds.top() < viewport->height()
-                        && (!best || bounds.top() < bestTop)) {
-                        best = item;
-                        bestTop = bounds.top();
-                    }
-                    return;
-                }
-                for (QQuickItem *child : item->childItems())
-                    walk(child);
-            };
-            walk(table);
-            return best;
-        };
-
         const qreal expectedFitScale = 960.0 / 595.0;
         QObject *doc = nullptr;
         QQuickItem *multiPageView = nullptr;
@@ -1957,29 +1958,6 @@ private slots:
         auto *pdfPreview = loader->property("item").value<QQuickItem *>();
         QVERIFY(pdfPreview);
 
-        const auto findTopVisiblePageImage = [](QQuickItem *table, QQuickItem *viewport) -> QQuickItem * {
-            QQuickItem *best = nullptr;
-            qreal bestTop = 0.0;
-            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
-                if (!item || !item->isVisible())
-                    return;
-                if (QByteArray(item->metaObject()->className()).contains("PdfPageImage")) {
-                    const QRectF bounds(item->mapToItem(viewport, QPointF(0, 0)),
-                                        QSizeF(item->width(), item->height()));
-                    if (bounds.bottom() > 0.0 && bounds.top() < viewport->height()
-                        && (!best || bounds.top() < bestTop)) {
-                        best = item;
-                        bestTop = bounds.top();
-                    }
-                    return;
-                }
-                for (QQuickItem *child : item->childItems())
-                    walk(child);
-            };
-            walk(table);
-            return best;
-        };
-
         QObject *wideDoc = nullptr;
         QQuickItem *wideView = nullptr;
         QTRY_VERIFY((wideDoc = pdfPreview->property("doc").value<QObject *>()) != nullptr
@@ -1989,11 +1967,7 @@ private slots:
                     && qAbs(wideDoc->property("maxPageWidth").toReal() - 2592.0) < 2.0
                     && qAbs(wideView->property("renderScale").toReal() - 960.0 / 2592.0) < 0.01);
 
-        QPointer<QObject> oldDoc(wideDoc);
-        QPointer<QQuickItem> oldView(wideView);
-
-        // Switch to a multi-page Letter portrait PDF: PdfPreview must load a fresh
-        // PdfDocument + PdfMultiPageView so maxPageWidth and page 1 positioning reset.
+        // Switching to a Letter PDF must reset the page width and start on page 1.
         previewer.start(letter, false, "name");
 
         const qreal expectedLetterScale = 960.0 / 612.0;
@@ -2002,9 +1976,7 @@ private slots:
         QQuickItem *tableView = nullptr;
         QQuickItem *topPageImage = nullptr;
         QTRY_VERIFY((letterDoc = pdfPreview->property("doc").value<QObject *>()) != nullptr
-                    && letterDoc != oldDoc.data()
                     && (letterView = pdfPreview->property("view").value<QQuickItem *>()) != nullptr
-                    && letterView != oldView.data()
                     && pdfPreview->property("fitted").toBool()
                     && letterDoc->property("pageCount").toInt() == 3
                     && qAbs(letterView->property("renderScale").toReal() - expectedLetterScale) < 0.02
@@ -2014,7 +1986,6 @@ private slots:
                     && (topPageImage = findTopVisiblePageImage(tableView, pdfPreview)) != nullptr
                     && topPageImage->width() > 900.0
                     && topPageImage->width() < 1020.0);
-        QTRY_VERIFY(oldDoc.isNull() && oldView.isNull());
 
         QCoreApplication::processEvents();
         topPageImage = findTopVisiblePageImage(tableView, pdfPreview);

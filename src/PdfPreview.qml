@@ -18,7 +18,6 @@ Item {
 
     property var activeSelection: null
     property int activeSelectionPage: -1
-    readonly property var tracked: new WeakSet()
     property bool fitted: false
     readonly property bool hasFitSize: width > 48 && height > 0
 
@@ -54,8 +53,6 @@ Item {
     // before its bound pageHolderWidth updates, leaving wide pages stuck in an
     // oversized column until a window resize forces another layout.
     function relayout(resetHorizontal) {
-        if (!view)
-            return
         const table = innerTableView()
         if (!table)
             return
@@ -71,7 +68,7 @@ Item {
         }
     }
     function onDocumentReady() {
-        if (!pdf || !view || !doc || doc.status !== PdfDocument.Ready)
+        if (!view || !doc || doc.status !== PdfDocument.Ready)
             return
         if (!fitted)
             fit()
@@ -104,17 +101,19 @@ Item {
             && bounds.x + bounds.width > 0 && bounds.x < view.width
     }
     function trackSelections() {
-        if (!view)
+        const loaded = viewLoader.item
+        if (!loaded)
             return
+        const tracked = loaded.tracked
         function walk(item) {
             if (!item)
                 return
-            if (item.contentItem && !pdf.tracked.has(item.contentItem)) {
-                pdf.tracked.add(item.contentItem)
+            if (item.contentItem && !tracked.has(item.contentItem)) {
+                tracked.add(item.contentItem)
                 item.contentItem.childrenChanged.connect(pdf.trackSelections)
             }
-            if (typeof item.copyToClipboard === "function" && !pdf.tracked.has(item)) {
-                pdf.tracked.add(item)
+            if (typeof item.copyToClipboard === "function" && !tracked.has(item)) {
+                tracked.add(item)
                 item.textChanged.connect(() => {
                     if (item.text.length > 0) {
                         const previous = pdf.activeSelection
@@ -132,7 +131,7 @@ Item {
             for (let i = 0; i < children.length; ++i)
                 walk(children[i])
         }
-        walk(view)
+        walk(loaded.view)
     }
     function copy() {
         previewer.suppressCopyRelease(pdf.Window.window)
@@ -168,6 +167,7 @@ Item {
         Item {
             property alias doc: pdfDoc
             property alias view: pdfView
+            readonly property var tracked: new WeakSet()
 
             PdfDocument {
                 id: pdfDoc
