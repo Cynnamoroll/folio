@@ -1369,10 +1369,8 @@ private slots:
         QVERIFY2(window, qPrintable(component.errorString()));
         const auto pages = [&]() -> int {
             auto *view = window->property("view").value<QObject *>();
-            for (QObject *child : view ? view->children() : QObjectList())
-                if (child->property("pageCount").isValid())
-                    return child->property("pageCount").toInt();
-            return -1;
+            auto *doc = view ? view->property("doc").value<QObject *>() : nullptr;
+            return doc ? doc->property("pageCount").toInt() : -1;
         };
         const auto steps = [&] {
             int n = 0;
@@ -1524,10 +1522,8 @@ private slots:
         clipboard->setText("after switch");
         previewer.show(dir.filePath("other.pdf"));
         const auto pageCount = [&]() -> int {
-            for (QObject *child : pdfView->children())
-                if (child->property("pageCount").isValid())
-                    return child->property("pageCount").toInt();
-            return -1;
+            auto *doc = pdfView->property("doc").value<QObject *>();
+            return doc ? doc->property("pageCount").toInt() : -1;
         };
         QTRY_VERIFY(previewer.url().endsWith("other.pdf") && pageCount() == 1 && pageVisible(0));
         QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier);
@@ -1577,7 +1573,8 @@ private slots:
         }
 
         Previewer previewer([](const QString &) -> QString { return {}; });
-        previewer.start(sheet, false, "name");
+        if (delayedSize)
+            previewer.start(sheet, false, "name");
         Theme theme(dir.filePath("theme"));
         QmlTestHost host;
         host.setContextProperty("theme", &theme);
@@ -1589,8 +1586,10 @@ private slots:
         if (pdfCheck.isError())
             QSKIP("Qt PDF isn't installed");
 
-        // A resize can mask the stale column width. The fixed-size row
-        // therefore opens at its final size and never resizes.
+        // In fixed-size, PdfPreview already has hasFitSize === true before the
+        // document loads so onStatusChanged drives the fit. In delayed-size,
+        // hasFitSize starts false, flips true after Ready, and onHasFitSizeChanged
+        // drives the fit.
         host.setContextProperty("delayedSize", delayedSize);
         QVERIFY2(host.loadData(R"(
             import QtQuick
@@ -1621,18 +1620,27 @@ private slots:
         QVERIFY(loader);
         auto *pdfPreview = loader->property("item").value<QQuickItem *>();
         QVERIFY(pdfPreview);
-        const auto findView = [&] {
-            return findVisibleItem(pdfPreview, [](QQuickItem *item) {
-                return item->property("renderScale").isValid() && item->property("currentPage").isValid();
-            });
-        };
-        QQuickItem *multiPageView = nullptr;
-        QTRY_VERIFY((multiPageView = findView()) != nullptr);
 
-        if (delayedSize) {
+        QSignalSpy hasFitSizeSpy(pdfPreview, SIGNAL(hasFitSizeChanged()));
+        QVERIFY(hasFitSizeSpy.isValid());
+        QQuickItem *multiPageView = nullptr;
+        if (!delayedSize) {
+            QCOMPARE(pdfPreview->width(), 1100.0);
+            QCOMPARE(pdfPreview->height(), 760.0);
+            QCOMPARE(pdfPreview->property("hasFitSize").toBool(), true);
+            QCOMPARE(pdfPreview->property("fitted").toBool(), false);
+            QVERIFY(!pdfPreview->property("doc").value<QObject *>());
+            previewer.start(sheet, false, "name");
+            QTRY_VERIFY((multiPageView = pdfPreview->property("view").value<QQuickItem *>()) != nullptr
+                        && multiPageView->isVisible());
+        } else {
             QCOMPARE(pdfPreview->width(), 0.0);
             QCOMPARE(pdfPreview->height(), 0.0);
+            QCOMPARE(pdfPreview->property("hasFitSize").toBool(), false);
+            QTRY_VERIFY((multiPageView = pdfPreview->property("view").value<QQuickItem *>()) != nullptr
+                        && multiPageView->isVisible());
             QTest::qWait(20);
+            QCOMPARE(pdfPreview->property("fitted").toBool(), false);
             QCOMPARE(multiPageView->property("renderScale").toReal(), 1.0);
             container->setWidth(1100);
             container->setHeight(760);
@@ -1653,10 +1661,13 @@ private slots:
 
         const qreal expectedFitScale = 960.0 / 2592.0;
         QQuickItem *pageImage = nullptr;
-        QTRY_VERIFY(qAbs(multiPageView->property("renderScale").toReal() - expectedFitScale) < 0.01
+        QTRY_VERIFY(pdfPreview->property("fitted").toBool()
+                    && qAbs(multiPageView->property("renderScale").toReal() - expectedFitScale) < 0.01
                     && (pageImage = findPageImage()) != nullptr
                     && pageImage->width() > 900.0
                     && pageImage->width() < 1020.0);
+        if (!delayedSize)
+            QCOMPARE(hasFitSizeSpy.count(), 0);
 
         QCoreApplication::processEvents();
         pageImage = findPageImage();
@@ -1670,6 +1681,7 @@ private slots:
         const qreal contentWidth = tableView->property("contentWidth").toReal();
         const qreal contentX = tableView->property("contentX").toReal();
         const qreal originX = tableView->property("originX").toReal();
+        const qreal expectedContentX = originX + qMax(0.0, (contentWidth - tableView->width()) / 2.0);
         const QRectF pageBounds(pageImage->mapToItem(pdfPreview, QPointF(0, 0)),
                                 QSizeF(pageImage->width(), pageImage->height()));
 
@@ -1679,9 +1691,9 @@ private slots:
         QVERIFY2(contentWidth <= pdfPreview->width() + 40.0,
                  qPrintable(QString("TableView contentWidth stayed wide at %1 px (view width %2)")
                                 .arg(contentWidth).arg(pdfPreview->width())));
-        QVERIFY2(qAbs(contentX - originX) < 1.0,
-                 qPrintable(QString("TableView contentX=%1 diverged from originX=%2")
-                                .arg(contentX).arg(originX)));
+        QVERIFY2(qAbs(contentX - expectedContentX) < 1.0,
+                 qPrintable(QString("TableView contentX=%1 diverged from expected %2")
+                                .arg(contentX).arg(expectedContentX)));
         QVERIFY2(pageBounds.left() >= 0.0 && pageBounds.right() <= pdfPreview->width(),
                  qPrintable(QString("Rendered page horizontal bounds [%1, %2] fall outside [0, %3]")
                                 .arg(pageBounds.left()).arg(pageBounds.right()).arg(pdfPreview->width())));
@@ -1690,8 +1702,9 @@ private slots:
                                 .arg(pageBounds.center().x()).arg(pdfPreview->width())));
 
         // Zooming in past the viewport width must immediately widen the inner
-        // TableView column, and fitting again after scrolling right must shrink
-        // the column back and re-center the page.
+        // TableView column; toggling hasFitSize after fitting must preserve
+        // the user's zoom; zooming out must clamp contentX; and fit() must
+        // shrink the column back and re-center the page.
         QVERIFY(QMetaObject::invokeMethod(pdfPreview, "zoomBy", Q_ARG(QVariant, 2.0)));
         QCoreApplication::processEvents();
         pageImage = findPageImage();
@@ -1706,32 +1719,345 @@ private slots:
         if (delayedSize) {
             const qreal zoomedScale = multiPageView->property("renderScale").toReal();
             QVERIFY(qAbs(zoomedScale - expectedFitScale * 2.0) < 0.01);
-            container->setWidth(1140);
-            container->setHeight(780);
+            container->setWidth(0);
+            QCoreApplication::processEvents();
+            QCOMPARE(pdfPreview->property("hasFitSize").toBool(), false);
+            container->setWidth(1100);
             QTest::qWait(20);
-            QCOMPARE(pdfPreview->width(), 1140.0);
-            QCOMPARE(pdfPreview->height(), 780.0);
+            QCOMPARE(pdfPreview->property("hasFitSize").toBool(), true);
+            QCOMPARE(pdfPreview->width(), 1100.0);
+            QCOMPARE(pdfPreview->height(), 760.0);
             QCOMPARE(multiPageView->property("renderScale").toReal(), zoomedScale);
         }
 
+        // Scroll near the right edge while zoomed in, then zoom out via zoomBy(0.5)
+        // and verify relayout(false) clamps contentX within the new horizontal bounds.
+        const qreal zoomedOriginX = tableView->property("originX").toReal();
+        const qreal zoomedContentWidth = tableView->property("contentWidth").toReal();
+        const qreal maxZoomedX = zoomedOriginX + qMax(0.0, zoomedContentWidth - tableView->width());
+        QVERIFY2(maxZoomedX > zoomedOriginX + 500.0,
+                 qPrintable(QString("Expected zoomed scroll range > 500 px, got %1").arg(maxZoomedX - zoomedOriginX)));
+        const qreal scrolledRightX = maxZoomedX - 10.0;
+        tableView->setProperty("contentX", scrolledRightX);
+        QCOMPARE(tableView->property("contentX").toReal(), scrolledRightX);
+        QVERIFY(QMetaObject::invokeMethod(pdfPreview, "zoomBy", Q_ARG(QVariant, 0.5)));
+        QCoreApplication::processEvents();
+        const qreal zoomedOutOriginX = tableView->property("originX").toReal();
+        const qreal zoomedOutContentWidth = tableView->property("contentWidth").toReal();
+        const qreal zoomedOutMaxX = zoomedOutOriginX + qMax(0.0, zoomedOutContentWidth - tableView->width());
+        const qreal zoomedOutContentX = tableView->property("contentX").toReal();
+        QVERIFY2(zoomedOutContentX >= zoomedOutOriginX - 1.0 && zoomedOutContentX <= zoomedOutMaxX + 1.0,
+                 qPrintable(QString("zoomBy(0.5) left contentX=%1 outside [%2, %3] (contentWidth=%4, width=%5)")
+                                .arg(zoomedOutContentX).arg(zoomedOutOriginX).arg(zoomedOutMaxX)
+                                .arg(zoomedOutContentWidth).arg(tableView->width())));
+
+        QVERIFY(QMetaObject::invokeMethod(pdfPreview, "zoomBy", Q_ARG(QVariant, 2.0)));
+        QCoreApplication::processEvents();
         tableView->setProperty("contentX", tableView->property("originX").toReal() + 400.0);
         QVERIFY(QMetaObject::invokeMethod(pdfPreview, "fit"));
         QCoreApplication::processEvents();
         pageImage = findPageImage();
         QVERIFY(pageImage && pageImage->parentItem() && pageImage->parentItem()->parentItem());
         const qreal refitColumnWidth = pageImage->parentItem()->parentItem()->width();
+        const qreal refitContentWidth = tableView->property("contentWidth").toReal();
         const qreal refitContentX = tableView->property("contentX").toReal();
         const qreal refitOriginX = tableView->property("originX").toReal();
+        const qreal expectedRefitContentX = refitOriginX + qMax(0.0, (refitContentWidth - tableView->width()) / 2.0);
         const QRectF refitBounds(pageImage->mapToItem(pdfPreview, QPointF(0, 0)),
                                  QSizeF(pageImage->width(), pageImage->height()));
         QVERIFY2(refitColumnWidth <= pdfPreview->width() + 40.0,
                  qPrintable(QString("Refit TableView column stayed wide at %1 px").arg(refitColumnWidth)));
-        QVERIFY2(qAbs(refitContentX - refitOriginX) < 1.0,
-                 qPrintable(QString("Refit contentX=%1 did not reset to originX=%2")
-                                .arg(refitContentX).arg(refitOriginX)));
+        QVERIFY2(qAbs(refitContentX - expectedRefitContentX) < 1.0,
+                 qPrintable(QString("Refit contentX=%1 diverged from expected %2")
+                                .arg(refitContentX).arg(expectedRefitContentX)));
         QVERIFY2(qAbs(refitBounds.center().x() - pdfPreview->width() / 2.0) <= 25.0,
                  qPrintable(QString("Refit page center x=%1 is not centered in view width %2")
                                 .arg(refitBounds.center().x()).arg(pdfPreview->width())));
+    }
+
+    void previewCentersMixedPageSizePdf()
+    {
+        QTemporaryDir dir;
+        const QString mixed = dir.filePath("mixed.pdf");
+        {
+            QPdfWriter pdf(mixed);
+            pdf.setResolution(72);
+            pdf.setPageMargins(QMarginsF(0, 0, 0, 0));
+            pdf.setPageSize(QPageSize(QSizeF(595, 842), QPageSize::Point));
+            QPainter painter(&pdf);
+            QVERIFY(painter.isActive());
+            painter.fillRect(QRect(40, 40, 200, 200), Qt::blue);
+            QVERIFY(pdf.newPage());
+            painter.fillRect(QRect(40, 40, 200, 200), Qt::green);
+            pdf.setPageSize(QPageSize(QSizeF(842, 595), QPageSize::Point));
+            QVERIFY(pdf.newPage());
+            painter.fillRect(QRect(40, 40, 200, 200), Qt::red);
+        }
+
+        Previewer previewer([](const QString &) -> QString { return {}; });
+        previewer.start(mixed, false, "name");
+        Theme theme(dir.filePath("theme"));
+        QmlTestHost host;
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("translator", QVariantMap{{"language", "en"}});
+        host.setContextProperty("previewer", &previewer);
+
+        QQmlComponent pdfCheck(&host.engine);
+        pdfCheck.setData("import QtQuick.Pdf\nPdfDocument {}\n", QUrl());
+        if (pdfCheck.isError())
+            QSKIP("Qt PDF isn't installed");
+
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            Window {
+                width: 1100
+                height: 760
+                visible: true
+                Loader {
+                    objectName: "loader"
+                    anchors.fill: parent
+                    source: "qrc:/FolioUI/PdfPreview.qml"
+                }
+            }
+        )"), qPrintable(host.lastError));
+        QQuickWindow *window = host.window;
+        QVERIFY(window);
+        auto *loader = window->findChild<QQuickItem *>("loader");
+        QVERIFY(loader);
+        auto *pdfPreview = loader->property("item").value<QQuickItem *>();
+        QVERIFY(pdfPreview);
+
+        const auto findTopVisiblePageImage = [](QQuickItem *table, QQuickItem *viewport) -> QQuickItem * {
+            QQuickItem *best = nullptr;
+            qreal bestTop = 0.0;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (!item || !item->isVisible())
+                    return;
+                if (QByteArray(item->metaObject()->className()).contains("PdfPageImage")) {
+                    const QRectF bounds(item->mapToItem(viewport, QPointF(0, 0)),
+                                        QSizeF(item->width(), item->height()));
+                    if (bounds.bottom() > 0.0 && bounds.top() < viewport->height()
+                        && (!best || bounds.top() < bestTop)) {
+                        best = item;
+                        bestTop = bounds.top();
+                    }
+                    return;
+                }
+                for (QQuickItem *child : item->childItems())
+                    walk(child);
+            };
+            walk(table);
+            return best;
+        };
+
+        const qreal expectedFitScale = 960.0 / 595.0;
+        QObject *doc = nullptr;
+        QQuickItem *multiPageView = nullptr;
+        QQuickItem *tableView = nullptr;
+        QQuickItem *pageImage = nullptr;
+        QTRY_VERIFY((doc = pdfPreview->property("doc").value<QObject *>()) != nullptr
+                    && doc->property("pageCount").toInt() == 3
+                    && (multiPageView = pdfPreview->property("view").value<QQuickItem *>()) != nullptr
+                    && pdfPreview->property("fitted").toBool()
+                    && qAbs(multiPageView->property("renderScale").toReal() - expectedFitScale) < 0.02
+                    && (tableView = findVisibleItem(multiPageView, [](QQuickItem *item) {
+                           return item->inherits("QQuickTableView");
+                       })) != nullptr
+                    && (pageImage = findTopVisiblePageImage(tableView, pdfPreview)) != nullptr
+                    && pageImage->width() > 900.0
+                    && pageImage->width() < 1020.0);
+
+        QCoreApplication::processEvents();
+        pageImage = findTopVisiblePageImage(tableView, pdfPreview);
+        QVERIFY(pageImage);
+        QCOMPARE(pageImage->property("currentFrame").toInt(), 0);
+        const qreal maxPageWidth = doc->property("maxPageWidth").toReal();
+        QVERIFY2(qAbs(maxPageWidth - 842.0) < 2.0,
+                 qPrintable(QString("Expected landscape maxPageWidth ~842, got %1").arg(maxPageWidth)));
+
+        const qreal contentWidth = tableView->property("contentWidth").toReal();
+        const qreal contentX = tableView->property("contentX").toReal();
+        const qreal originX = tableView->property("originX").toReal();
+        const qreal expectedContentX = originX + qMax(0.0, (contentWidth - tableView->width()) / 2.0);
+        const QRectF pageBounds(pageImage->mapToItem(pdfPreview, QPointF(0, 0)),
+                                QSizeF(pageImage->width(), pageImage->height()));
+
+        QVERIFY2(contentWidth > tableView->width() + 200.0,
+                 qPrintable(QString("Expected mixed-size column wider than viewport (%1 vs %2)")
+                                .arg(contentWidth).arg(tableView->width())));
+        QVERIFY2(qAbs(contentX - expectedContentX) < 1.0,
+                 qPrintable(QString("Mixed-size contentX=%1 diverged from centered %2")
+                                .arg(contentX).arg(expectedContentX)));
+        QVERIFY2(pageBounds.left() >= 0.0 && pageBounds.right() <= pdfPreview->width(),
+                 qPrintable(QString("Mixed-size page 1 horizontal bounds [%1, %2] fall outside [0, %3]")
+                                .arg(pageBounds.left()).arg(pageBounds.right()).arg(pdfPreview->width())));
+        QVERIFY2(qAbs(pageBounds.center().x() - pdfPreview->width() / 2.0) <= 25.0,
+                 qPrintable(QString("Mixed-size page 1 center x=%1 is not centered in view width %2")
+                                .arg(pageBounds.center().x()).arg(pdfPreview->width())));
+    }
+
+    void previewResetsPdfViewWhenSwitchingDocuments()
+    {
+        QTemporaryDir dir;
+        const QString wide = dir.filePath("wide.pdf");
+        {
+            QPdfWriter pdf(wide);
+            pdf.setResolution(72);
+            pdf.setPageMargins(QMarginsF(0, 0, 0, 0));
+            pdf.setPageSize(QPageSize(QSizeF(2592, 1728), QPageSize::Point));
+            QPainter painter(&pdf);
+            QVERIFY(painter.isActive());
+            painter.fillRect(QRect(100, 100, 200, 200), Qt::blue);
+        }
+        const QString letter = dir.filePath("letter.pdf");
+        {
+            QPdfWriter pdf(letter);
+            pdf.setResolution(72);
+            pdf.setPageMargins(QMarginsF(0, 0, 0, 0));
+            pdf.setPageSize(QPageSize(QSizeF(612, 792), QPageSize::Point));
+            QPainter painter(&pdf);
+            QVERIFY(painter.isActive());
+            painter.fillRect(QRect(40, 40, 200, 200), Qt::red);
+            QVERIFY(pdf.newPage());
+            painter.fillRect(QRect(40, 40, 200, 200), Qt::green);
+            QVERIFY(pdf.newPage());
+            painter.fillRect(QRect(40, 40, 200, 200), Qt::blue);
+        }
+
+        Previewer previewer([](const QString &) -> QString { return {}; });
+        previewer.start(wide, false, "name");
+        Theme theme(dir.filePath("theme"));
+        QmlTestHost host;
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("translator", QVariantMap{{"language", "en"}});
+        host.setContextProperty("previewer", &previewer);
+
+        QQmlComponent pdfCheck(&host.engine);
+        pdfCheck.setData("import QtQuick.Pdf\nPdfDocument {}\n", QUrl());
+        if (pdfCheck.isError())
+            QSKIP("Qt PDF isn't installed");
+
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            Window {
+                width: 1100
+                height: 760
+                visible: true
+                Loader {
+                    objectName: "loader"
+                    anchors.fill: parent
+                    source: "qrc:/FolioUI/PdfPreview.qml"
+                }
+            }
+        )"), qPrintable(host.lastError));
+        QQuickWindow *window = host.window;
+        QVERIFY(window);
+        auto *loader = window->findChild<QQuickItem *>("loader");
+        QVERIFY(loader);
+        auto *pdfPreview = loader->property("item").value<QQuickItem *>();
+        QVERIFY(pdfPreview);
+
+        const auto findTopVisiblePageImage = [](QQuickItem *table, QQuickItem *viewport) -> QQuickItem * {
+            QQuickItem *best = nullptr;
+            qreal bestTop = 0.0;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (!item || !item->isVisible())
+                    return;
+                if (QByteArray(item->metaObject()->className()).contains("PdfPageImage")) {
+                    const QRectF bounds(item->mapToItem(viewport, QPointF(0, 0)),
+                                        QSizeF(item->width(), item->height()));
+                    if (bounds.bottom() > 0.0 && bounds.top() < viewport->height()
+                        && (!best || bounds.top() < bestTop)) {
+                        best = item;
+                        bestTop = bounds.top();
+                    }
+                    return;
+                }
+                for (QQuickItem *child : item->childItems())
+                    walk(child);
+            };
+            walk(table);
+            return best;
+        };
+
+        QObject *wideDoc = nullptr;
+        QQuickItem *wideView = nullptr;
+        QTRY_VERIFY((wideDoc = pdfPreview->property("doc").value<QObject *>()) != nullptr
+                    && (wideView = pdfPreview->property("view").value<QQuickItem *>()) != nullptr
+                    && pdfPreview->property("fitted").toBool()
+                    && wideDoc->property("pageCount").toInt() == 1
+                    && qAbs(wideDoc->property("maxPageWidth").toReal() - 2592.0) < 2.0
+                    && qAbs(wideView->property("renderScale").toReal() - 960.0 / 2592.0) < 0.01);
+
+        QPointer<QObject> oldDoc(wideDoc);
+        QPointer<QQuickItem> oldView(wideView);
+
+        // Switch to a multi-page Letter portrait PDF: PdfPreview must load a fresh
+        // PdfDocument + PdfMultiPageView so maxPageWidth and page 1 positioning reset.
+        previewer.start(letter, false, "name");
+
+        const qreal expectedLetterScale = 960.0 / 612.0;
+        QObject *letterDoc = nullptr;
+        QQuickItem *letterView = nullptr;
+        QQuickItem *tableView = nullptr;
+        QQuickItem *topPageImage = nullptr;
+        QTRY_VERIFY((letterDoc = pdfPreview->property("doc").value<QObject *>()) != nullptr
+                    && letterDoc != oldDoc.data()
+                    && (letterView = pdfPreview->property("view").value<QQuickItem *>()) != nullptr
+                    && letterView != oldView.data()
+                    && pdfPreview->property("fitted").toBool()
+                    && letterDoc->property("pageCount").toInt() == 3
+                    && qAbs(letterView->property("renderScale").toReal() - expectedLetterScale) < 0.02
+                    && (tableView = findVisibleItem(letterView, [](QQuickItem *item) {
+                           return item->inherits("QQuickTableView");
+                       })) != nullptr
+                    && (topPageImage = findTopVisiblePageImage(tableView, pdfPreview)) != nullptr
+                    && topPageImage->width() > 900.0
+                    && topPageImage->width() < 1020.0);
+        QTRY_VERIFY(oldDoc.isNull() && oldView.isNull());
+
+        QCoreApplication::processEvents();
+        topPageImage = findTopVisiblePageImage(tableView, pdfPreview);
+        QVERIFY(topPageImage);
+
+        const qreal maxPageWidth = letterDoc->property("maxPageWidth").toReal();
+        QVERIFY2(qAbs(maxPageWidth - 612.0) < 2.0,
+                 qPrintable(QString("Expected Letter maxPageWidth ~612, got %1").arg(maxPageWidth)));
+        QCOMPARE(letterView->property("currentPage").toInt(), 0);
+        QCOMPARE(topPageImage->property("currentFrame").toInt(), 0);
+
+        const qreal contentWidth = tableView->property("contentWidth").toReal();
+        const qreal contentX = tableView->property("contentX").toReal();
+        const qreal originX = tableView->property("originX").toReal();
+        const qreal expectedContentX = originX + qMax(0.0, (contentWidth - tableView->width()) / 2.0);
+        const QRectF pageBounds(topPageImage->mapToItem(pdfPreview, QPointF(0, 0)),
+                                QSizeF(topPageImage->width(), topPageImage->height()));
+
+        QVERIFY2(qAbs(contentX - expectedContentX) < 1.0,
+                 qPrintable(QString("Letter contentX=%1 diverged from expected %2")
+                                .arg(contentX).arg(expectedContentX)));
+        QVERIFY2(pageBounds.left() >= 0.0 && pageBounds.right() <= pdfPreview->width(),
+                 qPrintable(QString("Letter page 1 horizontal bounds [%1, %2] fall outside [0, %3]")
+                                .arg(pageBounds.left()).arg(pageBounds.right()).arg(pdfPreview->width())));
+        QVERIFY2(qAbs(pageBounds.center().x() - pdfPreview->width() / 2.0) <= 25.0,
+                 qPrintable(QString("Letter page 1 center x=%1 is not centered in view width %2")
+                                .arg(pageBounds.center().x()).arg(pdfPreview->width())));
+        QVERIFY2(pageBounds.top() >= -5.0 && pageBounds.top() <= 50.0,
+                 qPrintable(QString("Letter page 1 top y=%1 is not at top of viewport").arg(pageBounds.top())));
+
+        // fit() (Ctrl+0) continues to work cleanly on the newly loaded document.
+        QVERIFY(QMetaObject::invokeMethod(pdfPreview, "zoomBy", Q_ARG(QVariant, 1.5)));
+        QCoreApplication::processEvents();
+        tableView->setProperty("contentX", tableView->property("originX").toReal() + 300.0);
+        QVERIFY(QMetaObject::invokeMethod(pdfPreview, "fit"));
+        QCoreApplication::processEvents();
+        QVERIFY(qAbs(letterView->property("renderScale").toReal() - expectedLetterScale) < 0.02);
+        const qreal refitOriginX = tableView->property("originX").toReal();
+        const qreal refitContentWidth = tableView->property("contentWidth").toReal();
+        const qreal refitExpectedX = refitOriginX + qMax(0.0, (refitContentWidth - tableView->width()) / 2.0);
+        QVERIFY2(qAbs(tableView->property("contentX").toReal() - refitExpectedX) < 1.0,
+                 qPrintable(QString("Refit contentX=%1 diverged from expected %2")
+                                .arg(tableView->property("contentX").toReal()).arg(refitExpectedX)));
     }
 
     void picturesShowWholeAtTheirOwnAspectRatio()
