@@ -19,6 +19,7 @@
 #include <thread>
 
 #include "filemanager1.h"
+#include "restorecli.h"
 
 // Runs the event loop as Folio's runs once its last window has closed: it
 // ends as soon as nothing holds the application, or fails after ten seconds.
@@ -6141,6 +6142,236 @@ private slots:
         QCOMPARE(otherFailed.last().first().toString(), QString("Try again once the work under way is done."));
         QVERIFY(QFile::exists(clashFrom.filePath("dup.txt")));
         ops.dropClash();
+    }
+
+    void restoreCliResolvesOrdersAndProtectsExistingFiles()
+    {
+        QTemporaryDir temp, data, work, otherTrash;
+        QVERIFY(temp.isValid() && data.isValid() && work.isValid() && otherTrash.isValid());
+        const auto guard = dataHomeAt(data.path());
+
+        const QString trash = data.filePath("Trash");
+        QVERIFY(QDir().mkpath(trash + "/files"));
+        QVERIFY(QDir().mkpath(trash + "/info"));
+        QVERIFY(QDir().mkpath(otherTrash.filePath("files")));
+        QVERIFY(QDir().mkpath(otherTrash.filePath("info")));
+
+        const auto addTrashedFile = [](const QString &trashRoot, const QString &entryName,
+                                       const QString &originalPath, const QByteArray &body) {
+            write(trashRoot + "/files/" + entryName, body);
+            write(trashRoot + "/info/" + entryName + ".trashinfo",
+                  "[Trash Info]\nPath=" + QUrl::toPercentEncoding(originalPath, "/")
+                      + "\nDeletionDate=2026-11-10T12:00:00\n");
+        };
+
+        const auto runCli = [&](const QStringList &args, const QStringList &dirs,
+                                QString *outText, QString *errText) {
+            const QString outPath = temp.filePath("stdout.txt");
+            const QString errPath = temp.filePath("stderr.txt");
+            FILE *out = std::fopen(QFile::encodeName(outPath).constData(), "wb");
+            FILE *err = std::fopen(QFile::encodeName(errPath).constData(), "wb");
+            const int code = RestoreCli::run(args, out, err, dirs);
+            std::fclose(out);
+            std::fclose(err);
+            if (outText)
+                *outText = QString::fromUtf8(contents(outPath));
+            if (errText)
+                *errText = QString::fromUtf8(contents(errPath));
+            return code;
+        };
+
+        // Ambiguity across multiple trash directories is reported; full path disambiguates.
+        addTrashedFile(trash, "dup.txt", work.filePath("dup1.txt"), "one");
+        addTrashedFile(otherTrash.path(), "dup.txt", work.filePath("dup2.txt"), "two");
+        QString error;
+        QCOMPARE(RestoreCli::resolveItem("dup.txt", {trash, otherTrash.path()}, &error), QString());
+        QVERIFY2(error.contains("ambiguous"), qPrintable(error));
+        error.clear();
+        QCOMPARE(RestoreCli::resolveItem(otherTrash.filePath("files/dup.txt"),
+                                         {trash, otherTrash.path()}, &error),
+                 otherTrash.filePath("files/dup.txt"));
+        QVERIFY(error.isEmpty());
+
+        // Items nested inside a trashed folder are rejected as non-top-level.
+        QVERIFY(QDir().mkpath(trash + "/files/nestedDir"));
+        write(trash + "/files/nestedDir/inside.txt", "x");
+        error.clear();
+        QCOMPARE(RestoreCli::resolveItem(trash + "/files/nestedDir/inside.txt", {trash}, &error), QString());
+        QVERIFY2(error.contains("top-level"), qPrintable(error));
+        QVERIFY(QDir(trash + "/files/nestedDir").removeRecursively());
+        QVERIFY(QFile::remove(trash + "/files/dup.txt"));
+        QVERIFY(QFile::remove(trash + "/info/dup.txt.trashinfo"));
+
+        // Parent-before-child ordering with `--all`: child's trash name sorts
+        // alphabetically before parent's, yet parent must restore first so it
+        // lands at its exact original path rather than `zzz_project (copy)`.
+        addTrashedFile(trash, "aaa_child.txt", work.filePath("zzz_project/aaa_child.txt"), "child");
+        QVERIFY(QDir().mkpath(trash + "/files/zzz_project"));
+        write(trash + "/files/zzz_project/kept.txt", "kept");
+        write(trash + "/info/zzz_project.trashinfo",
+              "[Trash Info]\nPath=" + QUrl::toPercentEncoding(work.filePath("zzz_project"), "/")
+                  + "\nDeletionDate=2026-11-10T12:00:01\n");
+        addTrashedFile(trash, "deep.txt", work.filePath("zzz_project/sub/deep.txt"), "deep");
+        QVERIFY(QDir().mkpath(trash + "/files/sub"));
+        write(trash + "/files/sub/existing.txt", "sub-kept");
+        write(trash + "/info/sub.trashinfo",
+              "[Trash Info]\nPath=" + QUrl::toPercentEncoding(work.filePath("zzz_project/sub"), "/")
+                  + "\nDeletionDate=2026-11-10T12:00:02\n");
+
+        const QStringList sorted = RestoreCli::sortParentBeforeChild({
+            trash + "/files/deep.txt",
+            trash + "/files/aaa_child.txt",
+            trash + "/files/sub",
+            trash + "/files/zzz_project",
+        });
+        QCOMPARE(sorted, QStringList({
+            trash + "/files/zzz_project",
+            trash + "/files/aaa_child.txt",
+            trash + "/files/sub",
+            trash + "/files/deep.txt",
+        }));
+
+        QString outText, errText;
+        QCOMPARE(runCli({"--all"}, {trash}, &outText, &errText), 0);
+        QVERIFY2(errText.isEmpty(), qPrintable(errText));
+        QVERIFY(QFileInfo(work.filePath("zzz_project")).isDir());
+        QVERIFY(!QFileInfo::exists(work.filePath("zzz_project (copy)")));
+        QVERIFY(!QFileInfo::exists(work.filePath("zzz_project/sub (copy)")));
+        QCOMPARE(contents(work.filePath("zzz_project/kept.txt")), QByteArray("kept"));
+        QCOMPARE(contents(work.filePath("zzz_project/aaa_child.txt")), QByteArray("child"));
+        QCOMPARE(contents(work.filePath("zzz_project/sub/existing.txt")), QByteArray("sub-kept"));
+        QCOMPARE(contents(work.filePath("zzz_project/sub/deep.txt")), QByteArray("deep"));
+        QVERIFY(outText.indexOf("zzz_project ->") < outText.indexOf("aaa_child.txt ->"));
+        QVERIFY(outText.indexOf("sub ->") < outText.indexOf("deep.txt ->"));
+        QVERIFY(RestoreCli::listTrashedItems({trash}).isEmpty());
+
+        // `--all` on empty trash exits 0 cleanly.
+        QCOMPARE(runCli({"--all"}, {trash}, &outText, &errText), 0);
+        QVERIFY(outText.isEmpty());
+        QVERIFY(errText.isEmpty());
+
+        // Partial failure continues restoring valid items and returns 1.
+        addTrashedFile(trash, "-dash.txt", work.filePath("-dash.txt"), "dash");
+        QCOMPARE(runCli({"--", "missing.txt", "-dash.txt"}, {trash}, &outText, &errText), 1);
+        QVERIFY2(errText.contains("missing.txt"), qPrintable(errText));
+        QVERIFY2(outText.contains("-dash.txt ->"), qPrintable(outText));
+        QCOMPARE(contents(work.filePath("-dash.txt")), QByteArray("dash"));
+
+        // Existing destination file is never overwritten.
+        addTrashedFile(trash, "clash.txt", work.filePath("clash.txt"), "from-trash");
+        write(work.filePath("clash.txt"), "keep-existing");
+        QCOMPARE(runCli({"clash.txt"}, {trash}, &outText, &errText), 0);
+        QVERIFY(errText.isEmpty());
+        QCOMPARE(contents(work.filePath("clash.txt")), QByteArray("keep-existing"));
+        QCOMPARE(contents(work.filePath("clash (copy).txt")), QByteArray("from-trash"));
+    }
+
+    void restoreCliBinaryWorksHeadless()
+    {
+        QTemporaryDir data, work;
+        QVERIFY(data.isValid() && work.isValid());
+        const QString folioBin = QCoreApplication::applicationDirPath() + QStringLiteral("/folio");
+        QVERIFY2(QFileInfo::exists(folioBin), qPrintable(folioBin));
+
+        const auto runFolio = [&](const QStringList &args, QString *outText, QString *errText) {
+            QProcess proc;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert(QStringLiteral("XDG_DATA_HOME"), data.path());
+            // Ensure headless execution with no display server or QPA override.
+            env.remove(QStringLiteral("DISPLAY"));
+            env.remove(QStringLiteral("WAYLAND_DISPLAY"));
+            env.remove(QStringLiteral("QT_QPA_PLATFORM"));
+            proc.setProcessEnvironment(env);
+            proc.start(folioBin, args);
+            if (!proc.waitForFinished(5000))
+                return -1;
+            if (outText)
+                *outText = QString::fromUtf8(proc.readAllStandardOutput());
+            if (errText)
+                *errText = QString::fromUtf8(proc.readAllStandardError());
+            return proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : -2;
+        };
+
+        const QString trash = data.filePath("Trash");
+        QVERIFY(QDir().mkpath(trash + "/files"));
+        QVERIFY(QDir().mkpath(trash + "/info"));
+
+        const auto addTrashedFile = [&](const QString &entryName, const QString &originalPath,
+                                        const QByteArray &body) {
+            write(trash + "/files/" + entryName, body);
+            write(trash + "/info/" + entryName + ".trashinfo",
+                  "[Trash Info]\nPath=" + QUrl::toPercentEncoding(originalPath, "/")
+                      + "\nDeletionDate=2026-11-10T12:00:00\n");
+        };
+
+        QString outText, errText;
+
+        // Help output on both top-level and `restore` subcommand.
+        QCOMPARE(runFolio({"--help"}, &outText, &errText), 0);
+        QVERIFY2(outText.contains("folio restore [--all | ITEM...]"), qPrintable(outText));
+        QCOMPARE(runFolio({"restore", "--help"}, &outText, &errText), 0);
+        QVERIFY2(outText.contains("folio restore [--all | ITEM...]"), qPrintable(outText));
+        QVERIFY2(errText.isEmpty(), qPrintable(errText));
+        QCOMPARE(runFolio({"restore", "-h"}, &outText, &errText), 0);
+        QVERIFY2(outText.contains("folio restore [--all | ITEM...]"), qPrintable(outText));
+
+        // Usage and option errors exit with status 2 and print to stderr.
+        QCOMPARE(runFolio({"restore"}, &outText, &errText), 2);
+        QVERIFY(!errText.isEmpty());
+        QCOMPARE(runFolio({"restore", "--bogus"}, &outText, &errText), 2);
+        QVERIFY2(errText.contains("--bogus"), qPrintable(errText));
+        QCOMPARE(runFolio({"restore", "--all", "foo.txt"}, &outText, &errText), 2);
+        QVERIFY(!errText.isEmpty());
+
+        // Missing item returns exit code 1 with an error on stderr.
+        QCOMPARE(runFolio({"restore", "nonexistent.txt"}, &outText, &errText), 1);
+        QVERIFY2(errText.contains("nonexistent.txt"), qPrintable(errText));
+
+        // Restore specific items by basename, full trash path, and trash:// URI.
+        addTrashedFile("alpha.txt", work.filePath("alpha.txt"), "alpha-body");
+        addTrashedFile("beta.txt", work.filePath("sub/beta.txt"), "beta-body");
+        addTrashedFile("gamma file.txt", work.filePath("gamma file.txt"), "gamma-body");
+        QCOMPARE(runFolio({"restore", "alpha.txt", trash + "/files/beta.txt", "trash:///gamma%20file.txt"},
+                          &outText, &errText), 0);
+        QVERIFY2(errText.isEmpty(), qPrintable(errText));
+        QCOMPARE(contents(work.filePath("alpha.txt")), QByteArray("alpha-body"));
+        QCOMPARE(contents(work.filePath("sub/beta.txt")), QByteArray("beta-body"));
+        QCOMPARE(contents(work.filePath("gamma file.txt")), QByteArray("gamma-body"));
+        QVERIFY(outText.contains("alpha.txt -> " + work.filePath("alpha.txt")));
+        QVERIFY(outText.contains("beta.txt -> " + work.filePath("sub/beta.txt")));
+        QVERIFY(outText.contains("gamma file.txt -> " + work.filePath("gamma file.txt")));
+        QVERIFY(!QFile::exists(trash + "/info/alpha.txt.trashinfo"));
+
+        // Existing destination file is never overwritten.
+        addTrashedFile("note.txt", work.filePath("note.txt"), "trashed-version");
+        write(work.filePath("note.txt"), "current-version");
+        QCOMPARE(runFolio({"restore", "note.txt"}, &outText, &errText), 0);
+        QVERIFY2(errText.isEmpty(), qPrintable(errText));
+        QCOMPARE(contents(work.filePath("note.txt")), QByteArray("current-version"));
+        QCOMPARE(contents(work.filePath("note (copy).txt")), QByteArray("trashed-version"));
+
+        // End-to-end `--all` via CLI binary when no secondary mounted drive trash exists.
+        const auto guard = dataHomeAt(data.path());
+        if (FileOps::trashDirs() == QStringList{FileOps::homeTrash()}) {
+            addTrashedFile("aaa_item.txt", work.filePath("zzz_dir/aaa_item.txt"), "child-data");
+            QVERIFY(QDir().mkpath(trash + "/files/zzz_dir"));
+            write(trash + "/files/zzz_dir/inside.txt", "parent-data");
+            write(trash + "/info/zzz_dir.trashinfo",
+                  "[Trash Info]\nPath=" + QUrl::toPercentEncoding(work.filePath("zzz_dir"), "/")
+                      + "\nDeletionDate=2026-11-10T12:00:01\n");
+            QCOMPARE(runFolio({"restore", "--all"}, &outText, &errText), 0);
+            QVERIFY2(errText.isEmpty(), qPrintable(errText));
+            QVERIFY(QFileInfo(work.filePath("zzz_dir")).isDir());
+            QVERIFY(!QFileInfo::exists(work.filePath("zzz_dir (copy)")));
+            QCOMPARE(contents(work.filePath("zzz_dir/inside.txt")), QByteArray("parent-data"));
+            QCOMPARE(contents(work.filePath("zzz_dir/aaa_item.txt")), QByteArray("child-data"));
+            QVERIFY(outText.indexOf("zzz_dir ->") < outText.indexOf("aaa_item.txt ->"));
+
+            // Empty trash exits 0 cleanly.
+            QCOMPARE(runFolio({"restore", "--all"}, &outText, &errText), 0);
+            QVERIFY(outText.isEmpty());
+            QVERIFY(errText.isEmpty());
+        }
     }
 };
 
