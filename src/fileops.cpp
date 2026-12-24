@@ -69,18 +69,27 @@ static QStringList parentFolders(const QStringList &paths) {
     return folders;
 }
 
+// Merging existing directories can change folders below the drop target.
+static QStringList stepFolders(const QList<FileOps::Step> &steps, qsizetype left = 0) {
+    QStringList folders;
+    for (qsizetype i = 0; i < steps.size(); ++i) {
+        const auto &step = steps[i];
+        if (i < left && !step.back)
+            continue;
+        if (!step.path.isEmpty())
+            folders << QFileInfo(step.path).absolutePath();
+        if (!step.other.isEmpty())
+            folders << QFileInfo(step.other).absolutePath();
+    }
+    return folders;
+}
+
 static void notifyFoldersChanged(const QStringList &folders) {
     QStringList unique;
-    QSet<QString> seen;
-    for (const QString &folder : folders) {
-        if (folder.isEmpty())
-            continue;
-        const QString clean = QDir::cleanPath(folder);
-        if (!seen.contains(clean)) {
-            seen.insert(clean);
-            unique << clean;
-        }
-    }
+    for (const QString &folder : folders)
+        if (!folder.isEmpty())
+            unique << QDir::cleanPath(folder);
+    unique.removeDuplicates();
     if (unique.isEmpty())
         return;
     QList<QPointer<FileOps>> targets;
@@ -1397,7 +1406,8 @@ void FileOps::startTransfer(const QStringList &paths, const QString &folder, Mod
             if (!result.made.isEmpty())
                 emit done(folder, result.made.first());
             if (!result.made.isEmpty() || !result.steps.isEmpty()) {
-                QStringList changed{folder};
+                QStringList changed = stepFolders(result.steps);
+                changed << folder;
                 if (mode != Copy)
                     changed << parentFolders(paths);
                 notifyFoldersChanged(changed);
@@ -1611,10 +1621,8 @@ void FileOps::setExecutable(const QStringList &paths, bool on) {
         else
             fail(path, why);
     }
-    if (!changed.isEmpty()) {
+    if (!changed.isEmpty())
         emit modesChanged(changed);
-        notifyFoldersChanged(parentFolders(changed));
-    }
     if (!failures.isEmpty())
         emit failed((on ? tr("Couldn't make %1 executable.") : tr("Couldn't make %1 not executable."))
                         .arg(QLocale().createSeparatedList(failures)));
@@ -1802,7 +1810,7 @@ void FileOps::extract(const QStringList &archives) {
                         }
                         return result;
                     },
-                    [this, items, from, hidden, name, count](const Outcome &result, const Job &job) {
+                    [this, from, hidden, name, count](const Outcome &result, const Job &job) {
                         // The folders a merge emptied were the hidden ones'
                         // own, and went with them: there's nothing to make
                         // again. Moved out of its hidden folder, what was
@@ -1829,13 +1837,7 @@ void FileOps::extract(const QStringList &archives) {
                                                    : tr("Stopped extracting; only part was extracted."));
                         if (!result.made.isEmpty())
                             emit done(result.made.first(), result.made.last());
-                        if (!result.made.isEmpty() || !steps.isEmpty()) {
-                            QStringList changed;
-                            changed.reserve(items.size());
-                            for (const auto &entry : items)
-                                changed << entry.second;
-                            notifyFoldersChanged(changed);
-                        }
+                        notifyFoldersChanged(stepFolders(steps));
                     });
             };
             if (clashing.isEmpty()) {
@@ -2239,23 +2241,15 @@ void FileOps::emptyTrash() {
                 total += QDir(dir + "/files").entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System).size();
             job.total = total;
             int count = 0;
-            QStringList changed;
-            for (const QString &dir : dirs) {
-                const int removed = emptyTrashDir(dir, &job);
-                count += removed;
-                if (removed > 0)
-                    changed << dir + QStringLiteral("/files");
-            }
-            return std::pair{count, changed};
+            for (const QString &dir : dirs)
+                count += emptyTrashDir(dir, &job);
+            return count;
         },
-        [this](const std::pair<int, QStringList> &result, const Job &job) {
-            const auto &[count, changed] = result;
+        [this](int count, const Job &job) {
             if (job.cancelled)
                 sayStopped(job);
             else
                 emit notice(tr("Emptied the trash: %Ln items deleted.", "", count));
-            if (!changed.isEmpty())
-                notifyFoldersChanged(changed);
         });
 }
 
@@ -2603,17 +2597,7 @@ void FileOps::step(bool undoing) {
                     emit done(item.absolutePath(), item.fileName());
                     break;
                 }
-            QStringList changed;
-            for (qsizetype i = 0; i < result.steps.size(); ++i) {
-                if (i < result.left && !result.steps[i].back)
-                    continue;
-                const Step &step = result.steps[i];
-                if (!step.path.isEmpty())
-                    changed << QFileInfo(step.path).absolutePath();
-                if (!step.other.isEmpty())
-                    changed << QFileInfo(step.other).absolutePath();
-            }
-            notifyFoldersChanged(changed);
+            notifyFoldersChanged(stepFolders(result.steps, result.left));
         },
         Lane::History);
 }

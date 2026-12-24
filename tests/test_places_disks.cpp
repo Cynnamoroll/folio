@@ -1013,6 +1013,31 @@ private slots:
         QCOMPARE(localLoaded.count(), 0);
     }
 
+    void gvfsMergeRefreshesTheOpenDestinationSubfolder()
+    {
+        QTemporaryDir source, mount;
+        QVERIFY(source.isValid() && mount.isValid());
+        Mounter::s_rootOverride = mount.path();
+        const auto restoreRoot = qScopeGuard([] { Mounter::s_rootOverride.clear(); });
+        QVERIFY(QDir(source.path()).mkpath("album/photos"));
+        QVERIFY(QDir(mount.path()).mkpath("album/photos"));
+        write(source.filePath("album/photos/new.jpg"), "jpeg");
+
+        FileOps ops;
+        const auto clearHistory = qScopeGuard([] { FileOps::forgetHistory(); });
+        FolderModel photos;
+        connect(&ops, &FileOps::foldersChanged, &photos, &FolderModel::refreshIfUnwatched);
+        photos.setPath(mount.filePath("album/photos"));
+        QTRY_VERIFY(!photos.loading());
+        QCOMPARE(photos.indexOf("new.jpg"), -1);
+        ops.copy({source.filePath("album")});
+        ops.paste(mount.path());
+        QVERIFY(ops.clash().value("merge").toBool());
+        ops.answerClash("replace", false);
+        QTRY_VERIFY(QFileInfo::exists(mount.filePath("album/photos/new.jpg")));
+        QTRY_VERIFY(photos.indexOf("new.jpg") >= 0);
+    }
+
     void sidebarReordersPinsWithMouseAndKeyboard()
     {
         QTemporaryDir home;
