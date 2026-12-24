@@ -214,12 +214,37 @@ bool hasUnquotedSemicolon(const QString &text) {
     return false;
 }
 
+bool isQtTypeMarker(const QString &rawValue) {
+    static const QStringList markers{
+        QStringLiteral("@Variant("),
+        QStringLiteral("@Invalid()"),
+        QStringLiteral("@ByteArray("),
+        QStringLiteral("@Rect("),
+        QStringLiteral("@Size("),
+        QStringLiteral("@Point("),
+    };
+    for (const QString &marker : markers)
+        if (rawValue.startsWith(marker))
+            return true;
+    return false;
+}
+
+QStringList patternsFromQSettings(QSettings &settings) {
+    QStringList patterns;
+    QSet<QString> seen;
+    for (const QString &entry : settings.value("hiddenPatterns").toStringList())
+        appendHiddenPatterns(patterns, seen, entry, false);
+    return patterns;
+}
+
 // Filename globs hidden alongside dotfiles when Show Hidden Files is off.
 // QSettings::IniFormat treats an unquoted `;` as an inline comment, so read
 // the raw INI line from the top-level / [General] section first to preserve
 // hand-written `hiddenPatterns=*.aux;*.log;*.synctex.gz`, while still
 // supporting quoted strings, comma lists, and QSettings @Variant lists.
-QStringList readHiddenPatterns(QSettings &settings) {
+QStringList readHiddenPatterns(QSettings &settings, bool *needsNormalize = nullptr) {
+    if (needsNormalize)
+        *needsNormalize = false;
     QStringList patterns;
     QSet<QString> seen;
 
@@ -259,15 +284,42 @@ QStringList readHiddenPatterns(QSettings &settings) {
     if (!hasKey)
         return patterns;
 
-    if (rawValue.startsWith(QLatin1Char('@'))
-        || (rawValue.contains(QLatin1Char('"')) && !hasUnquotedSemicolon(rawValue))) {
-        for (const QString &entry : settings.value("hiddenPatterns").toStringList())
-            appendHiddenPatterns(patterns, seen, entry, false);
-        return patterns;
-    }
+    if (isQtTypeMarker(rawValue) || !hasUnquotedSemicolon(rawValue))
+        return patternsFromQSettings(settings);
 
     appendHiddenPatterns(patterns, seen, rawValue, true);
+    if (needsNormalize)
+        *needsNormalize = (patterns != patternsFromQSettings(settings));
     return patterns;
+}
+
+bool normalizeHiddenPatternsLocked(const QString &filePath, const QString &file,
+                                   QHash<QString, QString> *sortsOut = nullptr,
+                                   bool *foldersFirstOut = nullptr,
+                                   QStringList *patternsOut = nullptr) {
+    if (!QFileInfo(filePath).isWritable() || !QFileInfo(QFileInfo(filePath).absolutePath()).isWritable())
+        return false;
+    QLockFile lock(filePath + ".sorts.lock");
+    if (!lock.tryLock(100))
+        return false;
+    QSettings settings = sortSettings(file);
+    settings.sync();
+    bool needsNormalize = false;
+    QStringList patterns = readHiddenPatterns(settings, &needsNormalize);
+    if (!needsNormalize)
+        return false;
+    if (!patterns.isEmpty())
+        settings.setValue("hiddenPatterns", patterns.join(QLatin1Char(';')));
+    settings.sync();
+    if (settings.status() != QSettings::NoError)
+        return false;
+    if (sortsOut)
+        *sortsOut = readSorts(settings);
+    if (foldersFirstOut)
+        *foldersFirstOut = settings.value("foldersFirst", false).toBool();
+    if (patternsOut)
+        *patternsOut = std::move(patterns);
+    return true;
 }
 
 // What `path` takes from the folders above it. Views (Recents, plugins')
@@ -329,7 +381,12 @@ const SortsCache &cachedSettings(const QString &file) {
         QSettings settings = sortSettings(file);
         cache.sorts = readSorts(settings);
         cache.foldersFirst = settings.value("foldersFirst", false).toBool();
-        cache.hiddenPatterns = readHiddenPatterns(settings);
+        bool needsNormalize = false;
+        cache.hiddenPatterns = readHiddenPatterns(settings, &needsNormalize);
+        if (needsNormalize
+            && normalizeHiddenPatternsLocked(path, file, &cache.sorts, &cache.foldersFirst, &cache.hiddenPatterns)) {
+            cache.stamp = FileStamp::of(path);
+        }
     } else {
         cache.sorts.clear();
         cache.foldersFirst = false;
@@ -353,10 +410,11 @@ void updateSettings(const QString &file, Mutate &&mutate) {
     settings.sync();
     auto sorts = readSorts(settings);
     bool foldersFirst = settings.value("foldersFirst", false).toBool();
-    QStringList hiddenPatterns = readHiddenPatterns(settings);
+    bool needsNormalize = false;
+    QStringList hiddenPatterns = readHiddenPatterns(settings, &needsNormalize);
     // Re-store as a properly quoted string so QSettings::sync() never
     // truncates a hand-written unquoted `hiddenPatterns=*.aux;*.log` value.
-    if (!hiddenPatterns.isEmpty())
+    if (needsNormalize && !hiddenPatterns.isEmpty())
         settings.setValue("hiddenPatterns", hiddenPatterns.join(QLatin1Char(';')));
     mutate(settings, sorts, foldersFirst);
     settings.sync();
@@ -380,6 +438,13 @@ bool Backend::foldersFirstDefault() {
 
 QStringList Backend::hiddenPatternsDefault() {
     return cachedSettings(s_settingsFile).hiddenPatterns;
+}
+
+void Backend::preserveHiddenPatterns(QSettings &settings) {
+    bool needsNormalize = false;
+    const QStringList patterns = readHiddenPatterns(settings, &needsNormalize);
+    if (needsNormalize && !patterns.isEmpty())
+        settings.setValue("hiddenPatterns", patterns.join(QLatin1Char(';')));
 }
 
 void Backend::rememberSort(const QString &path, const QString &sort) {
@@ -510,6 +575,10 @@ void Backend::keepWorkingDirectory() {
     // Pick up any foldersFirst or hiddenPatterns change written by another
     // Folio process (e.g. a file chooser) or edited in folio.conf.
     syncFoldersFirst(foldersFirstDefault());
+    syncHiddenPatterns(hiddenPatternsDefault());
+}
+
+void Backend::syncHiddenPatternsConfig() {
     syncHiddenPatterns(hiddenPatternsDefault());
 }
 

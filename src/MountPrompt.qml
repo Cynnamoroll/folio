@@ -13,6 +13,8 @@ FolioDialog {
     readonly property var mounter: backend.mounter
     readonly property bool question: mounter.choices.length > 0
     property bool remember: false
+    onRememberChanged: if (backend && backend.syncHiddenPatternsConfig) backend.syncHiddenPatternsConfig()
+    Component.onDestruction: if (backend && backend.syncHiddenPatternsConfig) backend.syncHiddenPatternsConfig()
 
     Settings {
         category: "connect"

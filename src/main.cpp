@@ -158,6 +158,9 @@ static void setUp(QGuiApplication &app) {
     app.setOrganizationName("folio");
     app.setWindowIcon(QIcon::fromTheme("folio"));
     QQuickStyle::setStyle("Material");
+    // Normalize any hand-written unquoted hiddenPatterns in folio.conf before
+    // QML Settings or Plugins open it through QSettings::IniFormat.
+    (void)Backend::hiddenPatternsDefault();
     // Creatable too: the column view lists each folder on the way here.
     qmlRegisterType<FolderModel>("Folio", 1, 0, "FolderModel");
     qmlRegisterType<DragPicture>("Folio", 1, 0, "DragPicture");
