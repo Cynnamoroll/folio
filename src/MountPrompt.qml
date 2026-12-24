@@ -47,6 +47,8 @@ FolioDialog {
     onVisibleChanged: reset()
     // Defensive: initialize even if loaded already visible (no false -> true transition).
     Component.onCompleted: {
+        if (backend && backend.prepareSettingsWrite)
+            backend.prepareSettingsWrite()
         settingsReady = true
         if (visible) reset()
     }

@@ -73,7 +73,11 @@ ApplicationWindow {
     property bool settingsReady: false
     onViewModeChanged: if (settingsReady && activePane && activePane.paneBackend) activePane.paneBackend.prepareSettingsWrite()
     onZoomChanged: if (settingsReady && activePane && activePane.paneBackend) activePane.paneBackend.prepareSettingsWrite()
-    Component.onCompleted: settingsReady = true
+    Component.onCompleted: {
+        if (activePane && activePane.paneBackend)
+            activePane.paneBackend.prepareSettingsWrite()
+        settingsReady = true
+    }
     Component.onDestruction: if (activePane && activePane.paneBackend) activePane.paneBackend.prepareSettingsWrite()
 
     // The pane keys, the sidebar and the details go to.
