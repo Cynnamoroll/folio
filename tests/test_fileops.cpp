@@ -6273,30 +6273,21 @@ private slots:
         QTRY_COMPARE(c.folder()->count(), 2);
         QCOMPARE(c.takeSelection(), QString("note.fls"));
 
-        // Leading `@` glob (not a QSettings @Variant/@Invalid marker) parses all
-        // patterns and survives subsequent QSettings writes.
-        const QString atConf = config.filePath("at.conf");
-        write(atConf, "[General]\nhiddenPatterns=@*;*.aux\n");
-        Backend::setSettingsFile(atConf);
-        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"@*", "*.aux"}));
-        {
-            QSettings viewSettings(atConf, QSettings::IniFormat);
-            viewSettings.setValue("viewMode", "list");
-            viewSettings.sync();
-        }
-        Backend::setSettingsFile(previousSettings);
-        (void)Backend::hiddenPatternsDefault();
-        Backend::setSettingsFile(atConf);
-        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"@*", "*.aux"}));
-
-        // Unquoted semicolon-separated hiddenPatterns normalized on read survives
-        // subsequent independent QSettings writes (such as Main.qml's Settings).
+        // Pure reads never rewrite folio.conf or strip comments; prepareSettingsWrite()
+        // quotes hiddenPatterns in place while preserving comments verbatim, and even
+        // an already-open QSettings instance preserves all patterns on sync().
         const QString qmlSettingsConf = config.filePath("qml-settings.conf");
-        write(qmlSettingsConf, "[General]\nhiddenPatterns=*.aux;*.log\n");
+        const QByteArray commentedConf = "# user note\n[General]\nhiddenPatterns=*.aux;*.log\n";
+        write(qmlSettingsConf, commentedConf);
         Backend::setSettingsFile(qmlSettingsConf);
         QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"*.aux", "*.log"}));
+        QCOMPARE(contents(qmlSettingsConf), commentedConf);
         {
             QSettings qmlSettings(qmlSettingsConf, QSettings::IniFormat);
+            a.prepareSettingsWrite();
+            const QByteArray afterPrepare = contents(qmlSettingsConf);
+            QVERIFY2(afterPrepare.startsWith("# user note\n"), afterPrepare.constData());
+            QVERIFY2(afterPrepare.contains("hiddenPatterns=\"*.aux;*.log\""), afterPrepare.constData());
             qmlSettings.setValue("viewMode", "list");
             qmlSettings.setValue("zoom", 1.25);
             qmlSettings.sync();
@@ -6306,8 +6297,29 @@ private slots:
         Backend::setSettingsFile(qmlSettingsConf);
         QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"*.aux", "*.log"}));
 
-        // Mid-session unquoted hiddenPatterns edit survives Plugins::remember()
-        // (which writes opened/<plugin> via QSettings).
+        // Leading `@` glob (not a QSettings @Variant/@Invalid marker) parses cleanly
+        // on read without modifying the file, and survives prepareSettingsWrite() +
+        // QSettings::sync() as well as Plugins::remember().
+        const QString atConf = config.filePath("at.conf");
+        const QByteArray rawAtConf = "# keep comment\n[General]\nhiddenPatterns=@*;*.aux\n";
+        write(atConf, rawAtConf);
+        Backend::setSettingsFile(atConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"@*", "*.aux"}));
+        QCOMPARE(contents(atConf), rawAtConf);
+        {
+            QSettings viewSettings(atConf, QSettings::IniFormat);
+            a.prepareSettingsWrite();
+            QVERIFY(contents(atConf).startsWith("# keep comment\n"));
+            viewSettings.setValue("viewMode", "list");
+            viewSettings.sync();
+        }
+        Backend::setSettingsFile(previousSettings);
+        (void)Backend::hiddenPatternsDefault();
+        Backend::setSettingsFile(atConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"@*", "*.aux"}));
+
+        // Mid-session unquoted hiddenPatterns edits (including leading `@` globs)
+        // survive Plugins::remember() (which writes opened/<plugin> via QSettings).
         QTemporaryDir pluginDir;
         QVERIFY(pluginDir.isValid());
         writePlugin(pluginDir.path(), "tailscale",
@@ -6325,6 +6337,13 @@ private slots:
         (void)Backend::hiddenPatternsDefault();
         Backend::setSettingsFile(pluginConf);
         QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"*.aux", "*.log"}));
+
+        write(pluginConf, "[General]\nhiddenPatterns=@*;*.aux\n");
+        plugins.remember("plugin:tailscale/m1");
+        Backend::setSettingsFile(previousSettings);
+        (void)Backend::hiddenPatternsDefault();
+        Backend::setSettingsFile(pluginConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"@*", "*.aux"}));
     }
 
     void hiddenNameMatchingAndFiltering()

@@ -163,7 +163,9 @@ public:
     // now on as it moves, until another pane asks for it. Views and servers
     // aren't local folders and leave it where it was.
     Q_INVOKABLE void keepWorkingDirectory();
-    Q_INVOKABLE void syncHiddenPatternsConfig();
+    // Quotes any hand-written unquoted `hiddenPatterns=a;b` line in place
+    // before QML Settings writes folio.conf, preserving comments verbatim.
+    Q_INVOKABLE void prepareSettingsWrite();
 
     // Called for org.freedesktop.FileManager1: open a folder, or open the
     // folder holding a file and select it.

@@ -14,6 +14,7 @@
 #include <QMimeDatabase>
 #include <QLockFile>
 #include <QPointer>
+#include <QSaveFile>
 #include <QScopeGuard>
 #include <QSet>
 #include <QSettings>
@@ -237,6 +238,26 @@ QStringList patternsFromQSettings(QSettings &settings) {
     return patterns;
 }
 
+bool isGeneralSectionHeader(const QString &trimmed, bool &inGeneral) {
+    if (!trimmed.startsWith(QLatin1Char('[')) || !trimmed.endsWith(QLatin1Char(']')))
+        return false;
+    const QString section = trimmed.mid(1, trimmed.size() - 2).trimmed();
+    inGeneral = section.compare(QLatin1String("General"), Qt::CaseInsensitive) == 0
+                || section.compare(QLatin1String("%General"), Qt::CaseInsensitive) == 0;
+    return true;
+}
+
+QString iniQuotedHiddenPatterns(const QStringList &patterns) {
+    QString value = patterns.join(QLatin1Char(';'));
+    // QSettings::IniFormat escapes a leading `@` by doubling it so it is never
+    // mistaken for a Qt type marker on read.
+    if (value.startsWith(QLatin1Char('@')))
+        value.prepend(QLatin1Char('@'));
+    value.replace(QLatin1Char('\\'), QLatin1String("\\\\"));
+    value.replace(QLatin1Char('"'), QLatin1String("\\\""));
+    return QLatin1Char('"') + value + QLatin1Char('"');
+}
+
 // Filename globs hidden alongside dotfiles when Show Hidden Files is off.
 // QSettings::IniFormat treats an unquoted `;` as an inline comment, so read
 // the raw INI line from the top-level / [General] section first to preserve
@@ -264,11 +285,8 @@ QStringList readHiddenPatterns(QSettings &settings, bool *needsNormalize = nullp
             const QString trimmed = line.trimmed();
             if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('#')) || trimmed.startsWith(QLatin1Char(';')))
                 continue;
-            if (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']'))) {
-                const QString section = trimmed.mid(1, trimmed.size() - 2).trimmed();
-                inGeneral = section.compare(QLatin1String("General"), Qt::CaseInsensitive) == 0;
+            if (isGeneralSectionHeader(trimmed, inGeneral))
                 continue;
-            }
             if (!inGeneral)
                 continue;
             const qsizetype eq = trimmed.indexOf(QLatin1Char('='));
@@ -293,33 +311,100 @@ QStringList readHiddenPatterns(QSettings &settings, bool *needsNormalize = nullp
     return patterns;
 }
 
-bool normalizeHiddenPatternsLocked(const QString &filePath, const QString &file,
-                                   QHash<QString, QString> *sortsOut = nullptr,
-                                   bool *foldersFirstOut = nullptr,
-                                   QStringList *patternsOut = nullptr) {
+// Surgically quotes active unquoted `hiddenPatterns=...` line(s) in place via
+// QSaveFile so all unrelated lines, whitespace, and comments stay untouched.
+void quoteHiddenPatternsLineInFile(const QString &filePath) {
+    if (filePath.isEmpty() || !QFileInfo::exists(filePath))
+        return;
     if (!QFileInfo(filePath).isWritable() || !QFileInfo(QFileInfo(filePath).absolutePath()).isWritable())
-        return false;
-    QLockFile lock(filePath + ".sorts.lock");
+        return;
+    QLockFile lock(filePath + QStringLiteral(".sorts.lock"));
     if (!lock.tryLock(100))
-        return false;
-    QSettings settings = sortSettings(file);
+        return;
+
+    QSettings settings(filePath, QSettings::IniFormat);
     settings.sync();
     bool needsNormalize = false;
-    QStringList patterns = readHiddenPatterns(settings, &needsNormalize);
-    if (!needsNormalize)
-        return false;
-    if (!patterns.isEmpty())
-        settings.setValue("hiddenPatterns", patterns.join(QLatin1Char(';')));
-    settings.sync();
-    if (settings.status() != QSettings::NoError)
-        return false;
-    if (sortsOut)
-        *sortsOut = readSorts(settings);
-    if (foldersFirstOut)
-        *foldersFirstOut = settings.value("foldersFirst", false).toBool();
-    if (patternsOut)
-        *patternsOut = std::move(patterns);
-    return true;
+    const QStringList patterns = readHiddenPatterns(settings, &needsNormalize);
+    if (!needsNormalize || patterns.isEmpty())
+        return;
+
+    QFile in(filePath);
+    if (!in.open(QIODevice::ReadOnly))
+        return;
+    const QByteArray rawBytes = in.readAll();
+    in.close();
+
+    const QString text = QString::fromUtf8(rawBytes);
+    const QString quoted = iniQuotedHiddenPatterns(patterns);
+
+    QString output;
+    output.reserve(text.size() + 16);
+    bool inGeneral = true;
+    bool changed = false;
+    qsizetype lastEqOutPos = -1;
+    qsizetype pos = 0;
+    bool firstLine = true;
+    while (pos < text.size()) {
+        const qsizetype nl = text.indexOf(QLatin1Char('\n'), pos);
+        qsizetype lineEnd = nl < 0 ? text.size() : nl;
+        QString eol;
+        if (nl >= 0) {
+            if (lineEnd > pos && text.at(lineEnd - 1) == QLatin1Char('\r')) {
+                --lineEnd;
+                eol = QStringLiteral("\r\n");
+            } else {
+                eol = QStringLiteral("\n");
+            }
+        }
+        const QString rawLine = text.mid(pos, lineEnd - pos);
+        pos = nl < 0 ? text.size() : nl + 1;
+
+        QString parseLine = rawLine;
+        QString bom;
+        if (firstLine) {
+            firstLine = false;
+            if (parseLine.startsWith(QChar(0xFEFF))) {
+                bom = QString(QChar(0xFEFF));
+                parseLine.remove(0, 1);
+            }
+        }
+        const QString trimmed = parseLine.trimmed();
+        if (!trimmed.isEmpty() && !trimmed.startsWith(QLatin1Char('#')) && !trimmed.startsWith(QLatin1Char(';'))) {
+            if (isGeneralSectionHeader(trimmed, inGeneral)) {
+                output += rawLine + eol;
+                continue;
+            }
+            if (inGeneral) {
+                const qsizetype eq = parseLine.indexOf(QLatin1Char('='));
+                if (eq >= 0 && parseLine.left(eq).trimmed() == QLatin1String("hiddenPatterns")) {
+                    output += bom + parseLine.left(eq + 1);
+                    lastEqOutPos = output.size();
+                    output += quoted + eol;
+                    changed = true;
+                    continue;
+                }
+            }
+        }
+        output += rawLine + eol;
+    }
+    if (!changed)
+        return;
+
+    QByteArray outBytes = output.toUtf8();
+    // Ensure size changes so any already-open QSettings instance reloads the
+    // quoted line on sync() even within the same filesystem timestamp tick.
+    if (outBytes.size() == rawBytes.size() && lastEqOutPos >= 0) {
+        output.insert(lastEqOutPos, QLatin1Char(' '));
+        outBytes = output.toUtf8();
+    }
+
+    QSaveFile out(filePath);
+    if (!out.open(QIODevice::WriteOnly))
+        return;
+    if (out.write(outBytes) != outBytes.size())
+        return;
+    out.commit();
 }
 
 // What `path` takes from the folders above it. Views (Recents, plugins')
@@ -381,12 +466,7 @@ const SortsCache &cachedSettings(const QString &file) {
         QSettings settings = sortSettings(file);
         cache.sorts = readSorts(settings);
         cache.foldersFirst = settings.value("foldersFirst", false).toBool();
-        bool needsNormalize = false;
-        cache.hiddenPatterns = readHiddenPatterns(settings, &needsNormalize);
-        if (needsNormalize
-            && normalizeHiddenPatternsLocked(path, file, &cache.sorts, &cache.foldersFirst, &cache.hiddenPatterns)) {
-            cache.stamp = FileStamp::of(path);
-        }
+        cache.hiddenPatterns = readHiddenPatterns(settings);
     } else {
         cache.sorts.clear();
         cache.foldersFirst = false;
@@ -578,8 +658,9 @@ void Backend::keepWorkingDirectory() {
     syncHiddenPatterns(hiddenPatternsDefault());
 }
 
-void Backend::syncHiddenPatternsConfig() {
-    syncHiddenPatterns(hiddenPatternsDefault());
+void Backend::prepareSettingsWrite() {
+    const QString path = s_settingsFile.isEmpty() ? QSettings().fileName() : s_settingsFile;
+    quoteHiddenPatternsLineInFile(path);
 }
 
 void Backend::moveWorkingDirectory() {

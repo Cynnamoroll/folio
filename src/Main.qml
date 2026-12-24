@@ -70,9 +70,11 @@ ApplicationWindow {
     // Columns on a first launch; after that, whichever view was used last.
     property string viewMode: "columns"
     property real zoom: 1
-    onViewModeChanged: if (activePane && activePane.paneBackend) activePane.paneBackend.syncHiddenPatternsConfig()
-    onZoomChanged: if (activePane && activePane.paneBackend) activePane.paneBackend.syncHiddenPatternsConfig()
-    Component.onDestruction: if (activePane && activePane.paneBackend) activePane.paneBackend.syncHiddenPatternsConfig()
+    property bool settingsReady: false
+    onViewModeChanged: if (settingsReady && activePane && activePane.paneBackend) activePane.paneBackend.prepareSettingsWrite()
+    onZoomChanged: if (settingsReady && activePane && activePane.paneBackend) activePane.paneBackend.prepareSettingsWrite()
+    Component.onCompleted: settingsReady = true
+    Component.onDestruction: if (activePane && activePane.paneBackend) activePane.paneBackend.prepareSettingsWrite()
 
     // The pane keys, the sidebar and the details go to.
     property var activePane: leftPane
