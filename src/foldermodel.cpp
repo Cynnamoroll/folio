@@ -1949,6 +1949,23 @@ int FolderModel::itemCount(const QString &folder, bool showHidden, const std::fu
     return itemCountBounded(folder, showHidden, stop, 0);
 }
 
+void FolderModel::refreshIfUnwatched(const QStringList &folders) {
+    if (m_parsing || m_path.isEmpty())
+        return;
+    for (const QString &folder : folders) {
+        if (folder.isEmpty())
+            continue;
+        const QString clean = QDir::cleanPath(folder);
+        if (!Mounter::isGvfsPath(clean))
+            continue;
+        if (clean == m_path || m_expanded.contains(clean)
+            || (!m_query.isEmpty() && clean.startsWith(m_path + QLatin1Char('/')))) {
+            reload();
+            return;
+        }
+    }
+}
+
 void FolderModel::reload() {
     if (m_path.isEmpty())
         return;

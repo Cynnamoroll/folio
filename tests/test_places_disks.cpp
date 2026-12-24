@@ -911,6 +911,85 @@ private slots:
         QVERIFY(!backend.folder()->error().isEmpty());
     }
 
+    void gvfsMutationsRefreshUnwatchedModels()
+    {
+        QTemporaryDir localDir, fakeGvfs;
+        QVERIFY(localDir.isValid() && fakeGvfs.isValid());
+        Mounter::s_rootOverride = fakeGvfs.path();
+        const auto restoreRoot = qScopeGuard([] { Mounter::s_rootOverride.clear(); });
+
+        const QString gvfsMount = fakeGvfs.filePath("mtp:host=Pixel_8");
+        const QString gvfsSub = gvfsMount + "/DCIM";
+        QVERIFY(QDir().mkpath(gvfsSub));
+        write(gvfsMount + "/old.txt", "hello");
+        write(localDir.filePath("local.txt"), "local");
+
+        FileOps::forgetHistory();
+        const auto clearHistory = qScopeGuard([] { FileOps::forgetHistory(); });
+        FileOps ops;
+
+        FolderModel gvfsModel;
+        gvfsModel.setPath(gvfsMount);
+        QVERIFY(gvfsModel.m_watcher.directories().isEmpty());
+        QTRY_VERIFY(!gvfsModel.loading());
+        QCOMPARE(gvfsModel.indexOf("Photos"), -1);
+
+        QObject::connect(&ops, &FileOps::foldersChanged, &gvfsModel, &FolderModel::refreshIfUnwatched);
+        QSignalSpy changedSpy(&ops, &FileOps::foldersChanged);
+
+        // New Folder emits done before foldersChanged so selection is queued
+        // ahead of the unwatched refresh, and the new folder appears without a watcher.
+        QStringList signalOrder;
+        QObject orderGuard;
+        QObject::connect(&ops, &FileOps::done, &orderGuard, [&](const QString &, const QString &) {
+            signalOrder << "done";
+        });
+        QObject::connect(&ops, &FileOps::foldersChanged, &orderGuard, [&](const QStringList &) {
+            signalOrder << "foldersChanged";
+        });
+        QCOMPARE(ops.createFolder(gvfsMount, "Photos"), QString());
+        QCOMPARE(signalOrder, QStringList({"done", "foldersChanged"}));
+        QCOMPARE(changedSpy.count(), 1);
+        QCOMPARE(changedSpy.last().first().toStringList(), QStringList{gvfsMount});
+        QTRY_VERIFY(!gvfsModel.loading() && gvfsModel.indexOf("Photos") >= 0);
+        QVERIFY(gvfsModel.m_watcher.directories().isEmpty());
+
+        // Renaming a file inside the GVfs mount refreshes the unwatched listing.
+        changedSpy.clear();
+        QCOMPARE(ops.rename(gvfsMount + "/old.txt", "renamed.txt"), QString());
+        QCOMPARE(changedSpy.count(), 1);
+        QCOMPARE(changedSpy.last().first().toStringList(), QStringList{gvfsMount});
+        QTRY_VERIFY(!gvfsModel.loading() && gvfsModel.indexOf("renamed.txt") >= 0 && gvfsModel.indexOf("old.txt") < 0);
+
+        // Deleting a file inside the GVfs mount refreshes the unwatched listing.
+        changedSpy.clear();
+        ops.deleteForever({gvfsMount + "/renamed.txt"});
+        QTRY_COMPARE(changedSpy.count(), 1);
+        QCOMPARE(changedSpy.last().first().toStringList(), QStringList{gvfsMount});
+        QTRY_VERIFY(!gvfsModel.loading() && gvfsModel.indexOf("renamed.txt") < 0);
+
+        // Creating a folder inside an expanded GVfs subfolder refreshes the tree.
+        const int dcimRow = gvfsModel.indexOf("DCIM");
+        QVERIFY(dcimRow >= 0);
+        gvfsModel.setExpanded(dcimRow, true);
+        QVERIFY(gvfsModel.m_watcher.directories().isEmpty());
+        QCOMPARE(ops.createFolder(gvfsSub, "Camera"), QString());
+        QTRY_VERIFY(!gvfsModel.loading() && gvfsModel.indexOfPath(gvfsSub + "/Camera") >= 0);
+        QVERIFY(gvfsModel.m_watcher.directories().isEmpty());
+
+        // Watched local folders are not redundantly reloaded by refreshIfUnwatched.
+        FolderModel localModel;
+        localModel.setPath(localDir.path());
+        QVERIFY(localModel.m_watcher.directories().contains(localDir.path()));
+        QTRY_VERIFY(!localModel.loading());
+        QSignalSpy localLoaded(&localModel, &FolderModel::loaded);
+        localModel.refreshIfUnwatched({localDir.path()});
+        QVERIFY(!localModel.loading());
+        QVERIFY(FolderModel::listingPool().waitForDone(5000));
+        QCoreApplication::processEvents();
+        QCOMPARE(localLoaded.count(), 0);
+    }
+
     void sidebarReordersPinsWithMouseAndKeyboard()
     {
         QTemporaryDir home;
