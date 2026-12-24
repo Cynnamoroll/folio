@@ -6264,6 +6264,36 @@ private slots:
         QVERIFY(errText.isEmpty());
         QCOMPARE(contents(work.filePath("clash.txt")), QByteArray("keep-existing"));
         QCOMPARE(contents(work.filePath("clash (copy).txt")), QByteArray("from-trash"));
+
+        // Local file:// and file://localhost URIs resolve and restore; remote hosts are rejected.
+        addTrashedFile(trash, "uri plain.txt", work.filePath("uri plain.txt"), "plain-uri");
+        addTrashedFile(trash, "uri local.txt", work.filePath("uri local.txt"), "local-uri");
+        addTrashedFile(trash, "uri upper.txt", work.filePath("uri upper.txt"), "upper-uri");
+        const QString plainFileUri = QUrl::fromLocalFile(trash + "/files/uri plain.txt").toString();
+        const QString localEncoded = QUrl::fromLocalFile(trash + "/files/uri local.txt").path(QUrl::FullyEncoded);
+        const QString upperEncoded = QUrl::fromLocalFile(trash + "/files/uri upper.txt").path(QUrl::FullyEncoded);
+        const QString localhostUri = QStringLiteral("file://localhost") + localEncoded;
+        const QString upperLocalhostUri = QStringLiteral("file://LOCALHOST") + upperEncoded;
+        const QString remoteUri = QStringLiteral("file://example.com") + localEncoded;
+
+        error.clear();
+        QCOMPARE(RestoreCli::resolveItem(plainFileUri, {trash}, &error), trash + "/files/uri plain.txt");
+        QVERIFY(error.isEmpty());
+        QCOMPARE(RestoreCli::resolveItem(localhostUri, {trash}, &error), trash + "/files/uri local.txt");
+        QVERIFY(error.isEmpty());
+        QCOMPARE(RestoreCli::resolveItem(upperLocalhostUri, {trash}, &error), trash + "/files/uri upper.txt");
+        QVERIFY(error.isEmpty());
+        QCOMPARE(RestoreCli::resolveItem(remoteUri, {trash}, &error), QString());
+        QVERIFY2(error.contains("invalid file URI"), qPrintable(error));
+
+        QCOMPARE(runCli({plainFileUri, localhostUri, upperLocalhostUri}, {trash}, &outText, &errText), 0);
+        QVERIFY2(errText.isEmpty(), qPrintable(errText));
+        QCOMPARE(contents(work.filePath("uri plain.txt")), QByteArray("plain-uri"));
+        QCOMPARE(contents(work.filePath("uri local.txt")), QByteArray("local-uri"));
+        QCOMPARE(contents(work.filePath("uri upper.txt")), QByteArray("upper-uri"));
+
+        QCOMPARE(runCli({remoteUri}, {trash}, &outText, &errText), 1);
+        QVERIFY2(errText.contains("invalid file URI"), qPrintable(errText));
     }
 
     void restoreCliBinaryWorksHeadless()

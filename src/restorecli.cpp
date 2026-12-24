@@ -144,8 +144,21 @@ QString resolveItem(const QString &spec, const QStringList &trashDirs, QString *
     QString path = spec;
     if (spec.startsWith(QLatin1String("file://"), Qt::CaseInsensitive)) {
         const QUrl url(spec);
-        if (url.isLocalFile())
-            path = url.toLocalFile();
+        const QString host = url.host();
+        if (!url.isValid() || !url.isLocalFile()
+            || (!host.isEmpty() && host.compare(QLatin1String("localhost"), Qt::CaseInsensitive) != 0)) {
+            if (error)
+                *error = QStringLiteral("invalid file URI: %1").arg(spec);
+            return {};
+        }
+        QUrl localUrl(url);
+        localUrl.setHost(QString());
+        path = localUrl.toLocalFile();
+        if (path.isEmpty()) {
+            if (error)
+                *error = QStringLiteral("invalid file URI: %1").arg(spec);
+            return {};
+        }
     }
 
     if (path.contains(QLatin1Char('/'))) {
