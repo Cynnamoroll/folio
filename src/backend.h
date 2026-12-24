@@ -69,6 +69,7 @@ public:
     static QString sortFor(const QString &path);
     static void rememberSort(const QString &path, const QString &sort);
     static bool foldersFirstDefault();
+    static QStringList hiddenPatternsDefault();
     static void setSettingsFile(const QString &file) { s_settingsFile = file; }
     // The order chosen for the folder shown, from the sort menu or S:
     // remembered even when it's the one already in use, which can free
@@ -167,7 +168,8 @@ public:
     Q_INVOKABLE void showItem(const QString &path);
 
     static QString expandTyped(const QString &text, const QString &home, const QString &current);
-    static QString complete(const QString &text, const QString &home, const QString &current);
+    static QString complete(const QString &text, const QString &home, const QString &current,
+                            bool showHidden = false, const QStringList &hiddenPatterns = {});
     static QString mountLabel(const QString &mountFolder);
     // A server address (sftp://, smb://, nfs://, ftp://, ftps://, dav://,
     // davs://, or \\server\share) as GIO mounts it, or empty when the text
@@ -274,4 +276,5 @@ private:
     static inline Backend *s_working = nullptr;
     void moveWorkingDirectory();
     static void syncFoldersFirst(bool foldersFirst, Backend *skip = nullptr);
+    static void syncHiddenPatterns(const QStringList &patterns, Backend *skip = nullptr);
 };

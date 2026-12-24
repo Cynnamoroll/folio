@@ -5,6 +5,7 @@
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QThreadPool>
@@ -14,6 +15,7 @@
 #include <QLockFile>
 #include <QPointer>
 #include <QScopeGuard>
+#include <QSet>
 #include <QSettings>
 #include <QStorageInfo>
 #include <QUrl>
@@ -34,6 +36,7 @@ Backend::Backend(const QString &home, QObject *parent)
     : QObject(parent), m_home(home.isEmpty() ? QDir::homePath() : home) {
     liveBackends().append(this);
     m_folder.setFoldersFirst(foldersFirstDefault());
+    m_folder.setHiddenPatterns(hiddenPatternsDefault());
     m_noticeTimer.setSingleShot(true);
     m_noticeTimer.setInterval(4000);
     connect(&m_noticeTimer, &QTimer::timeout, this, [this] {
@@ -176,6 +179,97 @@ QHash<QString, QString> readSorts(QSettings &settings) {
     return sorts;
 }
 
+// Splits `text` on `;` (and `,` for raw INI lines), trimming whitespace and
+// dropping empty or duplicate entries while keeping order.
+void appendHiddenPatterns(QStringList &patterns, QSet<QString> &seen, const QString &text, bool fromRawIni) {
+    for (const QString &semiPart : text.split(QLatin1Char(';'))) {
+        const QStringList subParts = fromRawIni ? semiPart.split(QLatin1Char(',')) : QStringList{semiPart};
+        for (const QString &part : subParts) {
+            QString trimmed = part.trimmed();
+            if (fromRawIni && trimmed.size() >= 2
+                && trimmed.startsWith(QLatin1Char('"')) && trimmed.endsWith(QLatin1Char('"'))) {
+                trimmed = trimmed.mid(1, trimmed.size() - 2).trimmed();
+            }
+            if (!trimmed.isEmpty() && !seen.contains(trimmed)) {
+                seen.insert(trimmed);
+                patterns.push_back(trimmed);
+            }
+        }
+    }
+}
+
+bool hasUnquotedSemicolon(const QString &text) {
+    bool inQuotes = false;
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        const QChar c = text.at(i);
+        if (inQuotes && c == QLatin1Char('\\') && i + 1 < text.size()) {
+            ++i;
+            continue;
+        }
+        if (c == QLatin1Char('"'))
+            inQuotes = !inQuotes;
+        else if (c == QLatin1Char(';') && !inQuotes)
+            return true;
+    }
+    return false;
+}
+
+// Filename globs hidden alongside dotfiles when Show Hidden Files is off.
+// QSettings::IniFormat treats an unquoted `;` as an inline comment, so read
+// the raw INI line from the top-level / [General] section first to preserve
+// hand-written `hiddenPatterns=*.aux;*.log;*.synctex.gz`, while still
+// supporting quoted strings, comma lists, and QSettings @Variant lists.
+QStringList readHiddenPatterns(QSettings &settings) {
+    QStringList patterns;
+    QSet<QString> seen;
+
+    QString rawValue;
+    bool hasKey = false;
+    QFile file(settings.fileName());
+    if (file.open(QIODevice::ReadOnly)) {
+        bool inGeneral = true;
+        bool firstLine = true;
+        while (!file.atEnd()) {
+            QString line = QString::fromUtf8(file.readLine());
+            if (firstLine) {
+                firstLine = false;
+                if (line.startsWith(QChar(0xFEFF)))
+                    line.remove(0, 1);
+            }
+            const QString trimmed = line.trimmed();
+            if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('#')) || trimmed.startsWith(QLatin1Char(';')))
+                continue;
+            if (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']'))) {
+                const QString section = trimmed.mid(1, trimmed.size() - 2).trimmed();
+                inGeneral = section.compare(QLatin1String("General"), Qt::CaseInsensitive) == 0;
+                continue;
+            }
+            if (!inGeneral)
+                continue;
+            const qsizetype eq = trimmed.indexOf(QLatin1Char('='));
+            if (eq < 0)
+                continue;
+            if (trimmed.left(eq).trimmed() == QLatin1String("hiddenPatterns")) {
+                rawValue = trimmed.mid(eq + 1).trimmed();
+                hasKey = true;
+            }
+        }
+    }
+
+    if (!hasKey)
+        return patterns;
+
+    if (rawValue.startsWith(QLatin1Char('@'))
+        || (rawValue.contains(QLatin1Char('"')) && !hasUnquotedSemicolon(rawValue))) {
+        for (const QString &entry : settings.value("hiddenPatterns").toStringList())
+            appendHiddenPatterns(patterns, seen, entry, false);
+        return patterns;
+    }
+
+    appendHiddenPatterns(patterns, seen, rawValue, true);
+    return patterns;
+}
+
 // What `path` takes from the folders above it. Views (Recents, plugins')
 // have nothing above them.
 QString inherited(const QHash<QString, QString> &sorts, QString path) {
@@ -214,6 +308,7 @@ struct SortsCache {
     FileStamp stamp;
     QHash<QString, QString> sorts;
     bool foldersFirst = false;
+    QStringList hiddenPatterns;
 };
 
 SortsCache &sortsCache() {
@@ -234,9 +329,11 @@ const SortsCache &cachedSettings(const QString &file) {
         QSettings settings = sortSettings(file);
         cache.sorts = readSorts(settings);
         cache.foldersFirst = settings.value("foldersFirst", false).toBool();
+        cache.hiddenPatterns = readHiddenPatterns(settings);
     } else {
         cache.sorts.clear();
         cache.foldersFirst = false;
+        cache.hiddenPatterns.clear();
     }
     return cache;
 }
@@ -256,6 +353,11 @@ void updateSettings(const QString &file, Mutate &&mutate) {
     settings.sync();
     auto sorts = readSorts(settings);
     bool foldersFirst = settings.value("foldersFirst", false).toBool();
+    QStringList hiddenPatterns = readHiddenPatterns(settings);
+    // Re-store as a properly quoted string so QSettings::sync() never
+    // truncates a hand-written unquoted `hiddenPatterns=*.aux;*.log` value.
+    if (!hiddenPatterns.isEmpty())
+        settings.setValue("hiddenPatterns", hiddenPatterns.join(QLatin1Char(';')));
     mutate(settings, sorts, foldersFirst);
     settings.sync();
     auto &cache = sortsCache();
@@ -263,6 +365,7 @@ void updateSettings(const QString &file, Mutate &&mutate) {
     cache.stamp = FileStamp::of(filePath);
     cache.sorts = std::move(sorts);
     cache.foldersFirst = foldersFirst;
+    cache.hiddenPatterns = std::move(hiddenPatterns);
 }
 }
 
@@ -273,6 +376,10 @@ QString Backend::sortFor(const QString &path) {
 
 bool Backend::foldersFirstDefault() {
     return cachedSettings(s_settingsFile).foldersFirst;
+}
+
+QStringList Backend::hiddenPatternsDefault() {
+    return cachedSettings(s_settingsFile).hiddenPatterns;
 }
 
 void Backend::rememberSort(const QString &path, const QString &sort) {
@@ -314,6 +421,16 @@ void Backend::syncFoldersFirst(bool foldersFirst, Backend *skip) {
             b->m_folder.setFoldersFirst(foldersFirst);
         if (notifyPreview)
             b->m_preview.write(foldersFirst ? "folders-first 1\n" : "folders-first 0\n");
+    }
+}
+
+void Backend::syncHiddenPatterns(const QStringList &patterns, Backend *skip) {
+    for (Backend *b : liveBackends()) {
+        const bool notifyPreview = b->previewing() && b->m_folder.hiddenPatterns() != patterns;
+        if (b != skip)
+            b->m_folder.setHiddenPatterns(patterns);
+        if (notifyPreview)
+            b->m_preview.write("hidden-patterns " + patterns.join(QLatin1Char(';')).toUtf8() + '\n');
     }
 }
 
@@ -370,11 +487,16 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
         }
     });
     const bool ff = foldersFirstDefault();
+    const QStringList hp = hiddenPatternsDefault();
     const bool previewChanged = previewing() && m_folder.foldersFirst() != ff;
-    m_folder.setPath(clean, sortFor(clean), ff);
+    const bool previewHiddenChanged = previewing() && m_folder.hiddenPatterns() != hp;
+    m_folder.setPath(clean, sortFor(clean), ff, hp);
     if (previewChanged)
         m_preview.write(ff ? "folders-first 1\n" : "folders-first 0\n");
+    if (previewHiddenChanged)
+        m_preview.write("hidden-patterns " + hp.join(QLatin1Char(';')).toUtf8() + '\n');
     syncFoldersFirst(ff, this);
+    syncHiddenPatterns(hp, this);
     if (s_working == this)
         moveWorkingDirectory();
     emit pathChanged();
@@ -385,8 +507,10 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
 void Backend::keepWorkingDirectory() {
     s_working = this;
     moveWorkingDirectory();
-    // Pick up any foldersFirst change written by another Folio process (e.g. a file chooser).
+    // Pick up any foldersFirst or hiddenPatterns change written by another
+    // Folio process (e.g. a file chooser) or edited in folio.conf.
     syncFoldersFirst(foldersFirstDefault());
+    syncHiddenPatterns(hiddenPatternsDefault());
 }
 
 void Backend::moveWorkingDirectory() {
@@ -968,7 +1092,8 @@ bool Backend::goTyped(const QString &text) {
     return false;
 }
 
-QString Backend::complete(const QString &text, const QString &home, const QString &current) {
+QString Backend::complete(const QString &text, const QString &home, const QString &current,
+                          bool showHidden, const QStringList &hiddenPatterns) {
     // Completes the last part to the folder names it starts, as far as
     // they agree, keeping how the user typed the front (~, relative).
     const int slash = text.lastIndexOf('/');
@@ -978,7 +1103,9 @@ QString Backend::complete(const QString &text, const QString &home, const QStrin
     QStringList matches;
     const auto names = QDir(folder).entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden, QDir::Name);
     for (const QString &name : names)
-        if (name.startsWith(part) && (part.startsWith('.') || !name.startsWith('.')))
+        if (name.startsWith(part)
+            && (part.startsWith('.')
+                || (!name.startsWith('.') && (showHidden || !FolderModel::isHiddenName(name, hiddenPatterns)))))
             matches << name;
     if (matches.isEmpty())
         return text;
@@ -992,7 +1119,7 @@ QString Backend::complete(const QString &text, const QString &home, const QStrin
 }
 
 QString Backend::completePath(const QString &text) const {
-    return complete(text, m_home, path());
+    return complete(text, m_home, path(), m_folder.showHidden(), m_folder.hiddenPatterns());
 }
 
 void Backend::newWindow() {
@@ -1040,9 +1167,16 @@ void Backend::showItem(const QString &path) {
     const QFileInfo info(path);
     const QString name = info.fileName();
     const QString parent = info.absolutePath();
+    const bool reveal = !m_folder.showHidden()
+                        && (FolderModel::isHiddenName(name, hiddenPatternsDefault())
+                            || FolderModel::isHiddenName(name, m_folder.hiddenPatterns()));
     if (parent == this->path()) {
         setMessage({});
-        if (!m_folder.loading() && m_folder.indexOf(name) >= 0) {
+        if (reveal) {
+            m_pendingSelection = name;
+            m_arrival = Arrival::Picked;
+            m_folder.setShowHidden(true);
+        } else if (!m_folder.loading() && m_folder.indexOf(name) >= 0) {
             m_pendingSelection.clear();
             m_arrival = Arrival::First;
             emit selectRequested(name);
@@ -1053,6 +1187,8 @@ void Backend::showItem(const QString &path) {
                 m_folder.reload();
         }
     } else {
+        if (reveal)
+            m_folder.setShowHidden(true);
         go(parent, true, Arrival::Picked, name);
     }
     emit activateRequested();
