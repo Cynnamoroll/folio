@@ -259,6 +259,7 @@ signals:
     void expandFailed(const QString &message);
 
 private:
+    friend class PlacesDisksTests;
     void setLoading(bool loading);
     void loadPath();
     // A search of the folder and below, its matches shown as they're found.

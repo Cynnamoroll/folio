@@ -1,5 +1,6 @@
 #include "foldermodel.h"
 #include "fileops.h"
+#include "mounter.h"
 
 #include <QCache>
 #include <QCollator>
@@ -420,6 +421,8 @@ void FolderModel::loadPath() {
     // Plugins' views have nothing to watch: their plugins are polled. Recents
     // also watches its parent because its first listing may create the file,
     // and QSaveFile replaces it by renaming a temporary file into place.
+    // GVfs mounts are skipped because inotify_add_watch traverses FUSE
+    // synchronously on the UI thread and GVfs does not deliver remote events.
     if (!isPluginView(m_path)) {
         if (m_path == recentPath()) {
             const QString file = recentFile();
@@ -430,7 +433,7 @@ void FolderModel::loadPath() {
                 m_watcher.addPath(file);
             else if (const QString desktop = desktopRecentFile(); QFileInfo::exists(desktop))
                 m_watcher.addPath(desktop);
-        } else {
+        } else if (!Mounter::isGvfsPath(m_path)) {
             m_watcher.addPath(m_path);
         }
     }
@@ -2436,7 +2439,8 @@ void FolderModel::setExpanded(int row, bool expanded) {
         const QString inside = folder + '/';
         for (auto it = m_expanded.begin(); it != m_expanded.end();) {
             if (*it == folder || it->startsWith(inside)) {
-                m_watcher.removePath(*it);
+                if (!Mounter::isGvfsPath(*it))
+                    m_watcher.removePath(*it);
                 m_open.remove(*it);
                 m_opening.remove(*it);
                 it = m_expanded.erase(it);
@@ -2471,7 +2475,8 @@ void FolderModel::setExpanded(int row, bool expanded) {
     }
 
     m_expanded.insert(folder);
-    m_watcher.addPath(folder);
+    if (!Mounter::isGvfsPath(folder))
+        m_watcher.addPath(folder);
     emit dataChanged(at, at, {ExpandedRole});
     const quint64 opening = ++m_openings;
     m_opening.insert(folder, opening);
@@ -2545,7 +2550,8 @@ void FolderModel::failExpanded(const QString &folder, const QString &error) {
         m_expanded.remove(folder);
         m_open.remove(folder);
         m_opening.remove(folder);
-        m_watcher.removePath(folder);
+        if (!Mounter::isGvfsPath(folder))
+            m_watcher.removePath(folder);
     }
     //: %1 is a folder's name, %2 why it couldn't be opened.
     emit expandFailed(tr("%1: %2").arg(QFileInfo(folder).fileName(), error));
@@ -2553,7 +2559,7 @@ void FolderModel::failExpanded(const QString &folder, const QString &error) {
 
 void FolderModel::forgetExpanded() {
     for (const QString &folder : std::as_const(m_expanded))
-        if (folder != m_path)
+        if (folder != m_path && !Mounter::isGvfsPath(folder))
             m_watcher.removePath(folder);
     m_expanded.clear();
     m_open.clear();
