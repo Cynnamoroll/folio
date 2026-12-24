@@ -857,6 +857,24 @@ private slots:
         QVERIFY(backend.message().contains("Missing Phone"));
     }
 
+    void navigatingAwayDiscardsLateMountReplies()
+    {
+        QTemporaryDir home;
+        Backend backend(home.path());
+        backend.mount(QUrl::fromLocalFile(home.path()).toString(), "Device", false);
+        QVERIFY(backend.mounter()->busy());
+        backend.navigate(home.path());
+        QVERIFY(backend.busy().isEmpty());
+        QTRY_VERIFY(!backend.mounter()->busy());
+        QVERIFY(backend.message().isEmpty());
+
+        emit backend.mounter()->mounted(home.filePath("late"));
+        QVERIFY(FolderModel::listingPool().waitForDone(5000));
+        QCoreApplication::processEvents();
+        QCOMPARE(backend.path(), home.path());
+        QVERIFY(backend.message().isEmpty());
+    }
+
     void gvfsPathsSkipWatcherAndSyncDirCheck()
     {
         QTemporaryDir localDir, fakeGvfs;
@@ -868,11 +886,11 @@ private slots:
         const QString gvfsSub = gvfsMount + "/DCIM";
         QVERIFY(QDir().mkpath(gvfsSub));
 
-        QVERIFY(Backend::isGvfsPath(fakeGvfs.path()));
-        QVERIFY(Backend::isGvfsPath(gvfsMount));
-        QVERIFY(Backend::isGvfsPath(gvfsSub));
-        QVERIFY(!Backend::isGvfsPath(localDir.path()));
-        QVERIFY(!Backend::isGvfsPath(fakeGvfs.path() + "2/other"));
+        QVERIFY(Mounter::isGvfsPath(fakeGvfs.path()));
+        QVERIFY(Mounter::isGvfsPath(gvfsMount));
+        QVERIFY(Mounter::isGvfsPath(gvfsSub));
+        QVERIFY(!Mounter::isGvfsPath(localDir.path()));
+        QVERIFY(!Mounter::isGvfsPath(fakeGvfs.path() + "2/other"));
 
         FolderModel model;
         model.setPath(localDir.path());
@@ -902,6 +920,11 @@ private slots:
         QVERIFY(!backend.go(missingLocal, true));
         QCOMPARE(backend.path(), localDir.path());
         QVERIFY(backend.message().contains("isn't a folder"));
+
+        // An item in a different column isn't in the current listing.
+        backend.open(gvfsSub);
+        QCOMPARE(backend.path(), localDir.path());
+        QTRY_COMPARE(backend.path(), gvfsSub);
 
         // GVfs paths skip the synchronous UI-thread stat and let FolderModel surface errors.
         const QString missingGvfs = gvfsMount + "/missing";

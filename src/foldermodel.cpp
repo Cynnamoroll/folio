@@ -2456,8 +2456,7 @@ void FolderModel::setExpanded(int row, bool expanded) {
         const QString inside = folder + '/';
         for (auto it = m_expanded.begin(); it != m_expanded.end();) {
             if (*it == folder || it->startsWith(inside)) {
-                if (!Mounter::isGvfsPath(*it))
-                    m_watcher.removePath(*it);
+                m_watcher.removePath(*it);
                 m_open.remove(*it);
                 m_opening.remove(*it);
                 it = m_expanded.erase(it);
@@ -2567,8 +2566,7 @@ void FolderModel::failExpanded(const QString &folder, const QString &error) {
         m_expanded.remove(folder);
         m_open.remove(folder);
         m_opening.remove(folder);
-        if (!Mounter::isGvfsPath(folder))
-            m_watcher.removePath(folder);
+        m_watcher.removePath(folder);
     }
     //: %1 is a folder's name, %2 why it couldn't be opened.
     emit expandFailed(tr("%1: %2").arg(QFileInfo(folder).fileName(), error));
@@ -2576,7 +2574,7 @@ void FolderModel::failExpanded(const QString &folder, const QString &error) {
 
 void FolderModel::forgetExpanded() {
     for (const QString &folder : std::as_const(m_expanded))
-        if (folder != m_path && !Mounter::isGvfsPath(folder))
+        if (folder != m_path)
             m_watcher.removePath(folder);
     m_expanded.clear();
     m_open.clear();
