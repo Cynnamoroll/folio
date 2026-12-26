@@ -133,7 +133,9 @@ QString resolveItem(const QString &spec, const QStringList &trashDirs, QString *
             name.remove(0, 1);
         if (name.endsWith(QLatin1Char('/')))
             name.chop(1);
-        if (!url.isValid() || !url.host().isEmpty() || name.isEmpty() || name.contains(QLatin1Char('/'))) {
+        if (!url.isValid() || !url.host().isEmpty()
+            || url.hasQuery() || url.hasFragment() || !url.userInfo().isEmpty() || url.port() != -1
+            || name.isEmpty() || name.contains(QLatin1Char('/'))) {
             if (error)
                 *error = QStringLiteral("invalid trash URI: %1").arg(spec);
             return {};
@@ -146,6 +148,7 @@ QString resolveItem(const QString &spec, const QStringList &trashDirs, QString *
         const QUrl url(spec);
         const QString host = url.host();
         if (!url.isValid() || !url.isLocalFile()
+            || url.hasQuery() || url.hasFragment() || !url.userInfo().isEmpty() || url.port() != -1
             || (!host.isEmpty() && host.compare(QLatin1String("localhost"), Qt::CaseInsensitive) != 0)) {
             if (error)
                 *error = QStringLiteral("invalid file URI: %1").arg(spec);

@@ -6294,6 +6294,75 @@ private slots:
 
         QCOMPARE(runCli({remoteUri}, {trash}, &outText, &errText), 1);
         QVERIFY2(errText.contains("invalid file URI"), qPrintable(errText));
+
+        // Unencoded '#' in trash:// is a URI fragment and must be rejected rather
+        // than silently matching a truncated basename; percent-encoded %23 works.
+        addTrashedFile(trash, "notes", work.filePath("notes"), "plain-notes");
+        addTrashedFile(trash, "notes#1.md", work.filePath("notes#1.md"), "hash-notes");
+
+        error.clear();
+        QCOMPARE(RestoreCli::resolveItem(QStringLiteral("trash:///notes#1.md"), {trash}, &error), QString());
+        QVERIFY2(error.contains("invalid trash URI"), qPrintable(error));
+        QCOMPARE(runCli({QStringLiteral("trash:///notes#1.md")}, {trash}, &outText, &errText), 1);
+        QVERIFY2(errText.contains("invalid trash URI"), qPrintable(errText));
+        QVERIFY(outText.isEmpty());
+        QVERIFY(QFileInfo::exists(trash + "/files/notes"));
+        QVERIFY(QFileInfo::exists(trash + "/info/notes.trashinfo"));
+        QVERIFY(QFileInfo::exists(trash + "/files/notes#1.md"));
+        QVERIFY(QFileInfo::exists(trash + "/info/notes#1.md.trashinfo"));
+        QVERIFY(!QFileInfo::exists(work.filePath("notes")));
+        QVERIFY(!QFileInfo::exists(work.filePath("notes#1.md")));
+
+        error.clear();
+        QCOMPARE(RestoreCli::resolveItem(QStringLiteral("trash:///notes%231.md"), {trash}, &error),
+                 trash + "/files/notes#1.md");
+        QVERIFY(error.isEmpty());
+        QCOMPARE(runCli({QStringLiteral("trash:///notes%231.md")}, {trash}, &outText, &errText), 0);
+        QVERIFY2(errText.isEmpty(), qPrintable(errText));
+        QCOMPARE(contents(work.filePath("notes#1.md")), QByteArray("hash-notes"));
+        QVERIFY(!QFileInfo::exists(trash + "/files/notes#1.md"));
+        QVERIFY(!QFileInfo::exists(trash + "/info/notes#1.md.trashinfo"));
+        QVERIFY(QFileInfo::exists(trash + "/files/notes"));
+        QVERIFY(QFileInfo::exists(trash + "/info/notes.trashinfo"));
+        QVERIFY(!QFileInfo::exists(work.filePath("notes")));
+
+        // Query, fragment, userinfo, and port components are rejected on both
+        // file:// and trash:// URIs without touching the trashed item.
+        addTrashedFile(trash, "foo", work.filePath("foo"), "foo-body");
+        const QString fooFileUri = QUrl::fromLocalFile(trash + "/files/foo").toString();
+        const QString fooEncoded = QUrl::fromLocalFile(trash + "/files/foo").path(QUrl::FullyEncoded);
+        const QStringList invalidFileUris{
+            fooFileUri + QStringLiteral("?x=1#frag"),
+            QStringLiteral("file://user@localhost") + fooEncoded,
+            QStringLiteral("file://localhost:8080") + fooEncoded,
+        };
+        for (const QString &uri : invalidFileUris) {
+            error.clear();
+            QCOMPARE(RestoreCli::resolveItem(uri, {trash}, &error), QString());
+            QVERIFY2(error.contains("invalid file URI"), qPrintable(error));
+            QCOMPARE(runCli({uri}, {trash}, &outText, &errText), 1);
+            QVERIFY2(errText.contains("invalid file URI"), qPrintable(errText));
+            QVERIFY(outText.isEmpty());
+        }
+
+        const QStringList invalidTrashUris{
+            QStringLiteral("trash://user@/foo"),
+            QStringLiteral("trash://:80/foo"),
+            QStringLiteral("trash:///foo?x=1"),
+        };
+        for (const QString &uri : invalidTrashUris) {
+            error.clear();
+            QCOMPARE(RestoreCli::resolveItem(uri, {trash}, &error), QString());
+            QVERIFY2(error.contains("invalid trash URI"), qPrintable(error));
+            QCOMPARE(runCli({uri}, {trash}, &outText, &errText), 1);
+            QVERIFY2(errText.contains("invalid trash URI"), qPrintable(errText));
+            QVERIFY(outText.isEmpty());
+        }
+
+        QVERIFY(QFileInfo::exists(trash + "/files/foo"));
+        QVERIFY(QFileInfo::exists(trash + "/info/foo.trashinfo"));
+        QCOMPARE(contents(trash + "/files/foo"), QByteArray("foo-body"));
+        QVERIFY(!QFileInfo::exists(work.filePath("foo")));
     }
 
     void restoreCliBinaryWorksHeadless()
@@ -6402,6 +6471,25 @@ private slots:
             QVERIFY(outText.isEmpty());
             QVERIFY(errText.isEmpty());
         }
+
+        // Unencoded '#' in trash:// fails end-to-end and leaves both items in trash;
+        // percent-encoded %23 restores notes#1.md without touching notes.
+        addTrashedFile("notes", work.filePath("notes"), "plain-notes");
+        addTrashedFile("notes#1.md", work.filePath("notes#1.md"), "hash-notes");
+        QCOMPARE(runFolio({"restore", "trash:///notes#1.md"}, &outText, &errText), 1);
+        QVERIFY2(errText.contains("invalid trash URI"), qPrintable(errText));
+        QVERIFY(outText.isEmpty());
+        QVERIFY(QFileInfo::exists(trash + "/files/notes"));
+        QVERIFY(QFileInfo::exists(trash + "/files/notes#1.md"));
+        QVERIFY(!QFileInfo::exists(work.filePath("notes")));
+        QVERIFY(!QFileInfo::exists(work.filePath("notes#1.md")));
+
+        QCOMPARE(runFolio({"restore", "trash:///notes%231.md"}, &outText, &errText), 0);
+        QVERIFY2(errText.isEmpty(), qPrintable(errText));
+        QCOMPARE(contents(work.filePath("notes#1.md")), QByteArray("hash-notes"));
+        QVERIFY(!QFileInfo::exists(trash + "/files/notes#1.md"));
+        QVERIFY(QFileInfo::exists(trash + "/files/notes"));
+        QVERIFY(!QFileInfo::exists(work.filePath("notes")));
     }
 };
 
