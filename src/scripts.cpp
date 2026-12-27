@@ -131,6 +131,47 @@ std::pair<QStringList, QString> resolveContext(const QStringList &paths, const Q
     return {localPaths, workingDir};
 }
 
+QString relativeIfDescendant(const QDir &baseDir, const QString &path) {
+    const QString rel = baseDir.relativeFilePath(path);
+    if (rel.isEmpty() || rel == QLatin1String(".") || rel == QLatin1String("..")
+        || rel.startsWith(QLatin1String("../")) || QDir::isAbsolutePath(rel))
+        return {};
+    return rel;
+}
+
+QStringList scriptArguments(const QStringList &localPaths, const QString &workingDir) {
+    if (workingDir.isEmpty())
+        return localPaths;
+
+    const QDir baseDir(workingDir);
+    QString canonicalWorkingDir;
+    bool canonicalChecked = false;
+
+    QStringList args;
+    args.reserve(localPaths.size());
+    for (const QString &path : localPaths) {
+        QString rel = relativeIfDescendant(baseDir, path);
+        if (rel.isEmpty()) {
+            if (!canonicalChecked) {
+                canonicalChecked = true;
+                canonicalWorkingDir = QFileInfo(workingDir).canonicalFilePath();
+            }
+            if (!canonicalWorkingDir.isEmpty()) {
+                const QFileInfo info(path);
+                const QString name = info.fileName();
+                if (!name.isEmpty()) {
+                    const QString canonicalParent = QFileInfo(info.absolutePath()).canonicalFilePath();
+                    if (!canonicalParent.isEmpty())
+                        rel = relativeIfDescendant(QDir(canonicalWorkingDir),
+                                                   QDir::cleanPath(QDir(canonicalParent).filePath(name)));
+                }
+            }
+        }
+        args << (rel.isEmpty() ? path : rel);
+    }
+    return args;
+}
+
 } // namespace
 
 QStringList Scripts::defaultFolders() {
@@ -215,7 +256,7 @@ bool Scripts::run(const QString &scriptPath, const QStringList &paths, const QSt
 
     QProcess process;
     process.setProgram(scriptPath);
-    process.setArguments(localPaths);
+    process.setArguments(scriptArguments(localPaths, workingDir));
     process.setWorkingDirectory(workingDir);
     process.setProcessEnvironment(environment(localPaths, workingDir));
     process.setStandardInputFile(QProcess::nullDevice());

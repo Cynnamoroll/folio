@@ -8458,7 +8458,7 @@ private slots:
         QVERIFY(triggered.toBool());
         QTRY_VERIFY(QFile::exists(marker));
         const QString expectedPayload =
-            QFileInfo(home.path()).canonicalFilePath() + "|" + targetFile + "|" + targetFile + "\n|"
+            QFileInfo(home.path()).canonicalFilePath() + "|" + QFileInfo(targetFile).fileName() + "|" + targetFile + "\n|"
             + QUrl::fromLocalFile(targetFile).toString(QUrl::FullyEncoded) + "\n|"
             + QUrl::fromLocalFile(home.path()).toString(QUrl::FullyEncoded);
         QCOMPARE(QString::fromUtf8(contents(marker)), expectedPayload);

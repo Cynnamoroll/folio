@@ -2017,13 +2017,18 @@ private slots:
         QVERIFY(dir.isValid());
         const QString workDir = dir.filePath("work folder");
         QVERIFY(QDir().mkpath(workDir));
+        const QString subDir = workDir + "/sub";
+        QVERIFY(QDir().mkpath(subDir));
         const QString fileA = workDir + "/hello world.txt";
         const QString fileB = workDir + "/note#1.txt";
+        const QString fileNested = subDir + "/IMG_001.jpg";
         write(fileA, "a");
         write(fileB, "b");
+        write(fileNested, "c");
 
         const QString uriA = QUrl::fromLocalFile(fileA).toString(QUrl::FullyEncoded);
         const QString uriB = QUrl::fromLocalFile(fileB).toString(QUrl::FullyEncoded);
+        const QString uriNested = QUrl::fromLocalFile(fileNested).toString(QUrl::FullyEncoded);
         const QString uriWork = QUrl::fromLocalFile(workDir).toString(QUrl::FullyEncoded);
 
         // Environment variable formatting for selection, empty space, and Recents.
@@ -2068,23 +2073,83 @@ private slots:
             QVERIFY(file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         };
 
-        // Detached launch with multiple selected files.
+        // Detached launch with descendants of workingDir passes relative CLI args
+        // while keeping absolute paths and URIs in Nautilus env vars.
         const QString outSelected = dir.filePath("selected.out");
         const QString scriptSelected = dir.filePath("record_selected.sh");
         writeRecorder(scriptSelected, outSelected);
         QString error;
-        QVERIFY2(Scripts::run(scriptSelected, {fileA, fileB}, workDir, &error), qPrintable(error));
+        QVERIFY2(Scripts::run(scriptSelected, {fileA, fileB, fileNested}, workDir, &error), qPrintable(error));
         QVERIFY(error.isEmpty());
         QTRY_VERIFY(QFile::exists(outSelected));
         const QString expectedSelected =
             "PWD=" + QFileInfo(workDir).canonicalFilePath() + "\n"
-            "ARGC=2\n"
-            "ARG=" + fileA + "\n"
-            "ARG=" + fileB + "\n"
-            "PATHS_START\n" + fileA + "\n" + fileB + "\nPATHS_END\n"
-            "URIS_START\n" + uriA + "\n" + uriB + "\nURIS_END\n"
+            "ARGC=3\n"
+            "ARG=hello world.txt\n"
+            "ARG=note#1.txt\n"
+            "ARG=sub/IMG_001.jpg\n"
+            "PATHS_START\n" + fileA + "\n" + fileB + "\n" + fileNested + "\nPATHS_END\n"
+            "URIS_START\n" + uriA + "\n" + uriB + "\n" + uriNested + "\nURIS_END\n"
             "CURRENT=" + uriWork + "\n";
         QCOMPARE(QString::fromUtf8(contents(outSelected)), expectedSelected);
+
+        // Outside selections, sibling directories sharing a path prefix, and
+        // workingDir itself stay absolute; symlinks inside workingDir stay relative.
+        const QString otherDir = dir.filePath("other");
+        const QString siblingDir = dir.filePath("work folder2");
+        QVERIFY(QDir().mkpath(otherDir));
+        QVERIFY(QDir().mkpath(siblingDir));
+        const QString fileOutside = otherDir + "/outside.txt";
+        const QString fileSibling = siblingDir + "/sibling.txt";
+        write(fileOutside, "o");
+        write(fileSibling, "s");
+        const QString linkOut = workDir + "/link_out.txt";
+        QVERIFY(QFile::link(fileOutside, linkOut));
+
+        const QString uriOutside = QUrl::fromLocalFile(fileOutside).toString(QUrl::FullyEncoded);
+        const QString uriSibling = QUrl::fromLocalFile(fileSibling).toString(QUrl::FullyEncoded);
+        const QString uriLinkOut = QUrl::fromLocalFile(linkOut).toString(QUrl::FullyEncoded);
+
+        const QString outOutside = dir.filePath("outside.out");
+        const QString scriptOutside = dir.filePath("record_outside.sh");
+        writeRecorder(scriptOutside, outOutside);
+        QVERIFY2(Scripts::run(scriptOutside, {fileA, linkOut, fileOutside, fileSibling, workDir}, workDir, &error),
+                 qPrintable(error));
+        QVERIFY(error.isEmpty());
+        QTRY_VERIFY(QFile::exists(outOutside));
+        const QString expectedOutside =
+            "PWD=" + QFileInfo(workDir).canonicalFilePath() + "\n"
+            "ARGC=5\n"
+            "ARG=hello world.txt\n"
+            "ARG=link_out.txt\n"
+            "ARG=" + fileOutside + "\n"
+            "ARG=" + fileSibling + "\n"
+            "ARG=" + workDir + "\n"
+            "PATHS_START\n" + fileA + "\n" + linkOut + "\n" + fileOutside + "\n" + fileSibling + "\n" + workDir + "\nPATHS_END\n"
+            "URIS_START\n" + uriA + "\n" + uriLinkOut + "\n" + uriOutside + "\n" + uriSibling + "\n" + uriWork + "\nURIS_END\n"
+            "CURRENT=" + uriWork + "\n";
+        QCOMPARE(QString::fromUtf8(contents(outOutside)), expectedOutside);
+
+        // Symlinked workingDir resolves canonical descendants to relative args
+        // while keeping sibling prefix directories absolute.
+        const QString workLink = dir.filePath("work link");
+        QVERIFY(QFile::link(workDir, workLink));
+        const QString uriWorkLink = QUrl::fromLocalFile(workLink).toString(QUrl::FullyEncoded);
+        const QString outSymlink = dir.filePath("symlink.out");
+        const QString scriptSymlink = dir.filePath("record_symlink.sh");
+        writeRecorder(scriptSymlink, outSymlink);
+        QVERIFY2(Scripts::run(scriptSymlink, {fileNested, fileSibling}, workLink, &error), qPrintable(error));
+        QVERIFY(error.isEmpty());
+        QTRY_VERIFY(QFile::exists(outSymlink));
+        const QString expectedSymlink =
+            "PWD=" + QFileInfo(workDir).canonicalFilePath() + "\n"
+            "ARGC=2\n"
+            "ARG=sub/IMG_001.jpg\n"
+            "ARG=" + fileSibling + "\n"
+            "PATHS_START\n" + fileNested + "\n" + fileSibling + "\nPATHS_END\n"
+            "URIS_START\n" + uriNested + "\n" + uriSibling + "\nURIS_END\n"
+            "CURRENT=" + uriWorkLink + "\n";
+        QCOMPARE(QString::fromUtf8(contents(outSymlink)), expectedSymlink);
 
         // Detached launch on empty space passes zero args and empty selection vars.
         const QString outEmpty = dir.filePath("empty.out");

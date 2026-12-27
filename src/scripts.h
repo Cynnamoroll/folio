@@ -41,7 +41,8 @@ public:
     static QProcessEnvironment environment(const QStringList &paths, const QString &folder,
                                            const QProcessEnvironment &base = QProcessEnvironment::systemEnvironment());
 
-    // Launches `scriptPath` detached with selected local `paths` as arguments,
+    // Launches `scriptPath` detached with selected local `paths` as arguments
+    // (relative to the working directory for descendants, absolute otherwise),
     // working directory set to `folder` (or the first selected path's folder
     // when `folder` isn't a local directory), and Nautilus-compatible env vars.
     static bool run(const QString &scriptPath, const QStringList &paths, const QString &folder,
