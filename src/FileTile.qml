@@ -145,7 +145,7 @@ Item {
         anchors.top: artBox.bottom
         anchors.topMargin: 12
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.horizontalCenterOffset: tile.LayoutMirroring.enabled ? -tile.labelDotShift : tile.labelDotShift
+        anchors.horizontalCenterOffset: tile.labelDotShift
         width: Math.max(0, parent.width - 28 - (tile.hasLabel ? tile.labelDotSize + tile.labelDotGap : 0))
         text: tile.name
         color: tile.cut ? theme.secondaryForeground : tile.current ? theme.accent : theme.foreground

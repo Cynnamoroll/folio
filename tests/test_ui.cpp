@@ -8520,6 +8520,77 @@ private slots:
             QVERIFY2(host.warnings.isEmpty(), qPrintable(viewType + ": " + host.warnings.join('\n')));
         }
     }
+
+    void labelDotDoesNotOverlapLongFilenameInRtl()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString longName = QStringLiteral("very-long-filename-that-fills-the-tile-width-in-rtl-grid-view.txt");
+        const QString longFile = home.filePath(longName);
+        write(longFile, "x");
+
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.folder()->count(), 1);
+        backend.setLabel({longFile}, "red");
+
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), sourceFolder() + "/i18n");
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+
+        QmlTestHost host(&thumbnails, false);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            Window {
+                width: 800; height: 480; visible: true
+                Item {
+                    anchors.fill: parent
+                    LayoutMirroring.enabled: true
+                    LayoutMirroring.childrenInherit: true
+                    FolderGrid { anchors.fill: parent }
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FolderGridRtlLabelTest.qml")),
+                 qPrintable(host.lastError));
+
+        QQuickItem *delegate = nullptr;
+        QTRY_VERIFY((delegate = findVisibleItem(host.window->contentItem(), [&](QQuickItem *it) {
+            return it->property("path").toString() == longFile
+                   && it->metaObject()->indexOfProperty("labelColor") >= 0;
+        })) != nullptr);
+
+        QQuickItem *dot = delegate->findChild<QQuickItem *>("labelDot");
+        QQuickItem *label = findVisibleItem(delegate, [&](QQuickItem *it) {
+            return it->inherits("QQuickText") && it->property("text").toString() == longName;
+        });
+        QVERIFY(dot && label);
+        QTRY_VERIFY(dot->isVisible());
+        QTRY_VERIFY(label->width() > 0 && label->property("contentWidth").toReal() > 0);
+
+        const qreal contentWidth = label->property("contentWidth").toReal();
+        const qreal textRight = label->x() + (label->width() + contentWidth) / 2.0;
+        QVERIFY2(contentWidth > label->width() * 0.7,
+                 qPrintable(QString("expected long filename to fill label: contentWidth=%1 width=%2")
+                                .arg(contentWidth).arg(label->width())));
+        QVERIFY2(label->x() < delegate->width() - (label->x() + label->width()),
+                 qPrintable(QString("expected RTL label shifted left for dot: label.x=%1 label.w=%2 tile.w=%3")
+                                .arg(label->x()).arg(label->width()).arg(delegate->width())));
+        QVERIFY2(dot->x() >= textRight,
+                 qPrintable(QString("labelDot overlaps filename in RTL: dot.x=%1 textRight=%2 label.x=%3 label.w=%4 tile.w=%5")
+                                .arg(dot->x()).arg(textRight).arg(label->x()).arg(label->width()).arg(delegate->width())));
+        QVERIFY2(dot->x() + dot->width() <= delegate->width() - 13,
+                 qPrintable(QString("labelDot exceeds tile right margin: dotRight=%1 tile.w=%2")
+                                .arg(dot->x() + dot->width()).arg(delegate->width())));
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join('\n')));
+    }
 };
 
 QTEST_MAIN(UiTests)

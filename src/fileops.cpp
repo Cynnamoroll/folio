@@ -1357,16 +1357,22 @@ void FileOps::startTransfer(const QStringList &paths, const QString &folder, Mod
                 && pathsFrom(QGuiApplication::clipboard()->mimeData(), &cut) == paths && cut)
                 QGuiApplication::clipboard()->clear();
             if (!result.steps.isEmpty()) {
-                for (const Step &step : result.steps) {
-                    if (step.folder)
+                QList<Step> steps = result.steps;
+                for (Step &step : steps) {
+                    if (step.folder) {
+                        if (step.gone) {
+                            step.label = Labels::instance()->labelFor(step.path);
+                            Labels::instance()->removed({step.path});
+                        }
                         continue;
+                    }
                     if (step.trash && !step.other.isEmpty())
                         Labels::instance()->renamed(step.path, step.other);
                     else if (!step.trash && !step.other.isEmpty() && step.other != step.path)
                         Labels::instance()->renamed(step.other, step.path);
                 }
                 remember({duplicating ? Duplicating : moving ? Moving : Copying, name, int(result.made.size()),
-                          result.steps});
+                          steps});
             }
             if (!result.error.isEmpty())
                 emit failed(result.error);
@@ -2550,11 +2556,27 @@ void FileOps::step(bool undoing) {
             // it flips back the last first too; what wasn't stays.
             if (result.left > 0)
                 (undoing ? s_undo : s_redo) << Change{change.kind, change.name, change.count, result.steps.mid(0, result.left)};
+            QList<Step> flipped;
             if (result.left < result.steps.size()) {
-                QList<Step> flipped = result.steps.mid(result.left);
+                flipped = result.steps.mid(result.left);
                 std::reverse(flipped.begin(), flipped.end());
-                keep(undoing ? s_redo : s_undo, Change{change.kind, change.name, change.count, flipped});
             }
+            // A rename undone or redone moves the item back or on again;
+            // each flipped step is now at `path`, from `other`.
+            for (const auto &[from, to] : result.labelMoves)
+                Labels::instance()->renamed(from, to);
+            for (Step &step : flipped) {
+                if (!step.folder)
+                    continue;
+                if (step.gone) {
+                    step.label = Labels::instance()->labelFor(step.path);
+                    Labels::instance()->removed({step.path});
+                } else if (!step.label.isEmpty()) {
+                    Labels::instance()->setLabel({step.path}, step.label);
+                }
+            }
+            if (!flipped.isEmpty())
+                keep(undoing ? s_redo : s_undo, Change{change.kind, change.name, change.count, flipped});
             tellEveryone();
             if (!result.error.isEmpty())
                 emit failed(result.error);
@@ -2562,10 +2584,6 @@ void FileOps::step(bool undoing) {
                 sayStopped(job);
             else
                 emit notice(didMessage(change, undoing));
-            // A rename undone or redone moves the item back or on again;
-            // each flipped step is now at `path`, from `other`.
-            for (const auto &[from, to] : result.labelMoves)
-                Labels::instance()->renamed(from, to);
             if (change.kind == Renaming)
                 for (const Step &step : result.steps.mid(result.left))
                     if (!step.trash && !step.folder)

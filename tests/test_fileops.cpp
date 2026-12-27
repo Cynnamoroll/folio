@@ -6317,6 +6317,62 @@ private slots:
         QTRY_VERIFY(ops.busy().isEmpty());
         QCOMPARE(Labels::instance()->labelFor(movedOther), QString());
     }
+
+    void mergeReplaceClearsRemovedFolderLabelAndUndoRestoresIt()
+    {
+        QTemporaryDir data, dir;
+        QVERIFY(data.isValid() && dir.isValid());
+        const auto restoreData = dataHomeAt(data.path());
+        FileOps::forgetHistory();
+
+        QVERIFY(QDir(dir.path()).mkpath("src/box"));
+        QVERIFY(QDir(dir.path()).mkpath("dst/box"));
+        const QString srcBox = dir.filePath("src/box");
+        const QString dstBox = dir.filePath("dst/box");
+        const QString srcFile = dir.filePath("src/box/item.txt");
+        const QString dstFile = dir.filePath("dst/box/item.txt");
+        write(srcFile, "from-src");
+
+        QVERIFY(Labels::instance()->setLabel({srcBox}, "red"));
+        QVERIFY(Labels::instance()->setLabel({srcFile}, "green"));
+        QVERIFY(Labels::instance()->setLabel({dstBox}, "blue"));
+
+        FileOps ops;
+        ops.cut({srcBox});
+        ops.paste(dir.filePath("dst"));
+        QVERIFY(!ops.clash().isEmpty());
+        ops.answerClash("replace", false);
+        QTRY_VERIFY(ops.busy().isEmpty());
+
+        QVERIFY(!QFileInfo::exists(srcBox));
+        QVERIFY(QFileInfo::exists(dstFile));
+        QCOMPARE(Labels::instance()->labelFor(srcBox), QString());
+        QCOMPARE(Labels::instance()->labelFor(srcFile), QString());
+        QCOMPARE(Labels::instance()->labelFor(dstBox), QString("blue"));
+        QCOMPARE(Labels::instance()->labelFor(dstFile), QString("green"));
+
+        // Creating a new folder at the emptied source path must not inherit the old label.
+        QVERIFY(QDir().mkdir(srcBox));
+        QCOMPARE(Labels::instance()->labelFor(srcBox), QString());
+        QVERIFY(QDir().rmdir(srcBox));
+
+        // Undoing the merge recreates src/box and restores its original label.
+        ops.undo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QVERIFY(QFileInfo(srcBox).isDir());
+        QVERIFY(QFileInfo::exists(srcFile));
+        QCOMPARE(Labels::instance()->labelFor(srcBox), QString("red"));
+        QCOMPARE(Labels::instance()->labelFor(srcFile), QString("green"));
+        QCOMPARE(Labels::instance()->labelFor(dstBox), QString("blue"));
+
+        // Redoing removes src/box and clears its label again.
+        ops.redo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QVERIFY(!QFileInfo::exists(srcBox));
+        QVERIFY(QFileInfo::exists(dstFile));
+        QCOMPARE(Labels::instance()->labelFor(srcBox), QString());
+        QCOMPARE(Labels::instance()->labelFor(dstFile), QString("green"));
+    }
 };
 
 QTEST_MAIN(FileOpsTests)
