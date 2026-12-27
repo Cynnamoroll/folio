@@ -363,6 +363,7 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
     }
     ++m_arriveGeneration;
     setBusy({});
+    m_mounter.abandon();
     // Moving on clears any stale problem banner from the folder left behind.
     setMessage({});
     if (record) {

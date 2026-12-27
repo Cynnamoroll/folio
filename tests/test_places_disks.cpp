@@ -177,6 +177,102 @@ private slots:
         QVERIFY(QString::fromUtf8(g_mount_operation_get_domain(operation)).isEmpty());
     }
 
+    void mounterAbandonAndNavigationCancelPendingMount()
+    {
+        QTemporaryDir home, fakeGvfs;
+        QVERIFY(home.isValid() && fakeGvfs.isValid());
+        const QString otherDir = home.filePath("Other");
+        QVERIFY(QDir().mkpath(otherDir));
+        const QString localUri = QUrl::fromLocalFile(home.path()).toString();
+
+        // Abandoning a pending mount cancels GIO, clears busy/asking immediately,
+        // ignores late prompts or callbacks, and lets a second mount start at once.
+        Mounter mounter;
+        QSignalSpy mounterMounted(&mounter, &Mounter::mounted);
+        QSignalSpy mounterFailed(&mounter, &Mounter::failed);
+        mounter.mount(localUri, false);
+        QVERIFY(mounter.busy());
+        GMountOperation *firstOp = mounter.m_operation;
+        GCancellable *firstCancellable = mounter.m_cancellable;
+        QVERIFY(firstOp && firstCancellable);
+        g_object_ref(firstOp);
+        g_object_ref(firstCancellable);
+        const auto releaseFirst = qScopeGuard([&] {
+            g_object_unref(firstCancellable);
+            g_object_unref(firstOp);
+        });
+        g_signal_emit_by_name(firstOp, "ask-password", "Sign in", "me", "",
+                              GAskPasswordFlags(G_ASK_PASSWORD_NEED_PASSWORD));
+        QVERIFY(mounter.asking());
+
+        mounter.abandon();
+        QVERIFY(!mounter.busy());
+        QVERIFY(!mounter.asking());
+        QVERIFY(g_cancellable_is_cancelled(firstCancellable));
+        g_signal_emit_by_name(firstOp, "ask-password", "Late prompt", "me", "",
+                              GAskPasswordFlags(G_ASK_PASSWORD_NEED_PASSWORD));
+        QVERIFY(!mounter.asking());
+
+        mounter.mount(localUri, false);
+        QVERIFY(mounter.busy());
+        QVERIFY(mounterFailed.wait(2000));
+        QCoreApplication::processEvents();
+        QCOMPARE(mounterFailed.count(), 1);
+        QCOMPARE(mounterMounted.count(), 0);
+        QVERIFY(!mounter.busy());
+
+        // Navigating away abandons an in-flight mount, clears the busy banner,
+        // blocks late prompts, and allows opening another remote address right away.
+        Mounter::s_rootOverride = fakeGvfs.path();
+        const auto restoreRoot = qScopeGuard([] { Mounter::s_rootOverride.clear(); });
+        const QString shareDir = fakeGvfs.filePath("smb-share:server=second,share=media");
+        QVERIFY(QDir().mkpath(shareDir));
+        const QString secondUrl = QStringLiteral("smb://second/media");
+        Mounter::known()[secondUrl] = shareDir;
+        const auto clearKnown = qScopeGuard([&] { Mounter::known().remove(secondUrl); });
+
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_VERIFY(!backend.folder()->loading());
+
+        QSignalSpy backendMounted(backend.mounter(), &Mounter::mounted);
+        QSignalSpy backendFailed(backend.mounter(), &Mounter::failed);
+        backend.mount(localUri, "Slow Server", false);
+        QVERIFY(backend.mounter()->busy());
+        QCOMPARE(backend.busy(), QString("Connecting to Slow Server…"));
+        GMountOperation *backendOp = backend.m_mounter.m_operation;
+        GCancellable *backendCancellable = backend.m_mounter.m_cancellable;
+        QVERIFY(backendOp && backendCancellable);
+        g_object_ref(backendOp);
+        g_object_ref(backendCancellable);
+        const auto releaseBackend = qScopeGuard([&] {
+            g_object_unref(backendCancellable);
+            g_object_unref(backendOp);
+        });
+        g_signal_emit_by_name(backendOp, "ask-password", "Sign in", "me", "",
+                              GAskPasswordFlags(G_ASK_PASSWORD_NEED_PASSWORD));
+        QVERIFY(backend.mounter()->asking());
+
+        backend.navigate(otherDir);
+        QCOMPARE(backend.path(), otherDir);
+        QVERIFY(!backend.mounter()->busy());
+        QVERIFY(!backend.mounter()->asking());
+        QVERIFY(backend.busy().isEmpty());
+        QVERIFY(g_cancellable_is_cancelled(backendCancellable));
+        g_signal_emit_by_name(backendOp, "ask-password", "Late prompt", "me", "",
+                              GAskPasswordFlags(G_ASK_PASSWORD_NEED_PASSWORD));
+        QVERIFY(!backend.mounter()->asking());
+
+        QVERIFY(backend.goTyped(secondUrl));
+        QCOMPARE(backend.busy(), QString("Connecting to second…"));
+        QTRY_COMPARE(backend.path(), shareDir);
+        QTRY_VERIFY(backend.busy().isEmpty());
+        QCoreApplication::processEvents();
+        QCOMPARE(backendFailed.count(), 0);
+        QCOMPARE(backendMounted.count(), 0);
+        QVERIFY(backend.message().isEmpty());
+    }
+
     void placesListEveryFolderInHome()
     {
         QTemporaryDir home;
