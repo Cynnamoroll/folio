@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Pdf
+import Folio 1.0
 import "Format.js" as Format
 
 // Every page, scrolling, fitted to a comfortable reading width. Loaded on
@@ -25,6 +26,7 @@ Item {
         const url = documentUrl
         if (url === loadedUrl && (viewLoader.item || url.length === 0))
             return
+        kineticScroll.target = null
         viewLoader.sourceComponent = null
         loadedUrl = url
         fitted = false
@@ -32,6 +34,14 @@ Item {
         activeSelectionPage = -1
         if (url.length > 0)
             viewLoader.sourceComponent = pdfDocumentView
+    }
+    function attachKineticScroll() {
+        const table = innerTableView()
+        if (!table)
+            return
+        table.flickDeceleration = 1800
+        table.maximumFlickVelocity = 5000
+        kineticScroll.target = table
     }
     function innerTableView() {
         function walk(item) {
@@ -70,6 +80,7 @@ Item {
     function onDocumentReady() {
         if (!view || !doc || doc.status !== PdfDocument.Ready)
             return
+        attachKineticScroll()
         if (!fitted)
             fit()
         trackSelections()
@@ -148,12 +159,17 @@ Item {
     onDocumentUrlChanged: if (componentReady) reloadDocument()
     onHasFitSizeChanged: if (hasFitSize && !fitted && doc && doc.status === PdfDocument.Ready) Qt.callLater(pdf.onDocumentReady)
 
+    KineticScroll {
+        id: kineticScroll
+    }
+
     // Recreating PdfDocument + PdfMultiPageView per document avoids Qt 6 keeping
     // the previous document's maxPageWidth and TableView scroll/layout state.
     Loader {
         id: viewLoader
         anchors.fill: parent
         onLoaded: {
+            pdf.attachKineticScroll()
             if (pdf.doc && pdf.doc.status === PdfDocument.Ready)
                 pdf.onDocumentReady()
             else

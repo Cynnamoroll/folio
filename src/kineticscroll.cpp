@@ -59,6 +59,8 @@ void KineticScroll::setTarget(QQuickItem *target) {
     if (m_target == target)
         return;
     stopWheelAnimation();
+    m_samples.clear();
+    m_coasting = false;
     if (m_target)
         m_target->removeEventFilter(this);
     m_target = target;
