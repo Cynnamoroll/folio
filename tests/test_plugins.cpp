@@ -686,6 +686,56 @@ private slots:
         QTRY_COMPARE(actions({sub}, true), QStringList({"main:Open Here", "share:Share Folder", "main:Opret"}));
     }
 
+    void pluginUnderRootMatchesFoldersFilesAndDetails()
+    {
+        QTemporaryDir folder, files;
+        QVERIFY(folder.isValid() && files.isValid());
+        const QString sub = files.filePath("sub");
+        QVERIFY(QDir().mkpath(sub));
+        const QString note = files.filePath("sub/note.txt");
+        write(note, "x");
+
+        writePlugin(folder.path(), "root",
+                    R"({"folio": 1,
+                        "actions": [
+                            {"id": "everywhere", "label": "Everywhere", "under": ["/"], "empty": true, "command": ["./act"]},
+                            {"id": "item-only", "label": "Item Anywhere", "under": ["/"], "command": ["./act"]}
+                        ],
+                        "details": {"command": ["./describe"], "under": ["/"]}})",
+                    {{"act", "#!/bin/sh\n"},
+                     {"describe", "#!/bin/sh\necho '[[\"Root\", \"yes\"]]'\n"}});
+
+        Plugins plugins("en", {folder.path()}, files.filePath("folio.conf"));
+        QSignalSpy ready(&plugins, &Plugins::detailsChanged);
+        QVERIFY(ready.wait(5000));
+
+        auto labels = [&](const QStringList &paths, bool empty = false) {
+            QStringList list;
+            for (const QVariant &v : plugins.actionsFor(paths, empty))
+                list << v.toMap().value("label").toString();
+            return list;
+        };
+
+        // `"under": ["/"]` matches folders (including `/` itself) on empty space
+        // and both folders and files as selected items.
+        QCOMPARE(labels({sub}, true), QStringList({"Everywhere"}));
+        QCOMPARE(labels({QStringLiteral("/")}, true), QStringList({"Everywhere"}));
+        QCOMPARE(labels({sub}, false), QStringList({"Everywhere", "Item Anywhere"}));
+        QCOMPARE(labels({note}, false), QStringList({"Everywhere", "Item Anywhere"}));
+        QCOMPARE(labels({QStringLiteral("/")}, false), QStringList({"Everywhere", "Item Anywhere"}));
+
+        // `"under": ["/"]` also matches folders and files for `details`.
+        const QDateTime noteWhen = QFileInfo(note).lastModified();
+        const QDateTime subWhen = QFileInfo(sub).lastModified();
+        int answered = 0;
+        QVERIFY(plugins.describe(note, "text/plain", noteWhen, [] { return true; }, [&] { ++answered; }));
+        QVERIFY(plugins.describe(sub, "inode/directory", subWhen, [] { return true; }, [&] { ++answered; }));
+        QTRY_COMPARE(answered, 2);
+        const QVariantList expected{QVariant(QVariantList{"Root", "yes"})};
+        QCOMPARE(plugins.details(note, noteWhen), expected);
+        QCOMPARE(plugins.details(sub, subWhen), expected);
+    }
+
     void pluginDetailsAreAskedForOnceAndKept()
     {
         QTemporaryDir folder, files;
