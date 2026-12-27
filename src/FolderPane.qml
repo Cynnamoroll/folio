@@ -95,7 +95,79 @@ FocusScope {
         dialogLoader.source = qml
         init(dialogLoader.item)
     }
-    function openRename(target) { openDialog("RenameDialog.qml", d => d.open(target)) }
+    // Paths renamed in this pane since the last folder reload, so stepping
+    // back onto an item during continuous rename before the watcher reloads
+    // still opens its live path on disk.
+    property var pendingRenames: ({})
+    function renameModelRow(path) {
+        const direct = backend.folder.indexOfPath(path)
+        if (direct >= 0 && !pendingRenames[path])
+            return direct
+        for (const orig in pendingRenames) {
+            if (pendingRenames[orig] === path) {
+                const row = backend.folder.indexOfPath(orig)
+                if (row >= 0)
+                    return row
+            }
+        }
+        return -1
+    }
+    function adjacentRenameTarget(target, key) {
+        if (!target || !target.path)
+            return null
+        const row = renameModelRow(target.path)
+        if (row < 0)
+            return null
+        let delta = 0
+        if (viewMode === "grid") {
+            const cols = view.item ? Math.max(1, view.item.columns) : 1
+            const ahead = view.item && view.item.effectiveLayoutDirection === Qt.RightToLeft ? -1 : 1
+            if (key === Qt.Key_Left)
+                delta = -ahead
+            else if (key === Qt.Key_Right)
+                delta = ahead
+            else if (key === Qt.Key_Up)
+                delta = -cols
+            else if (key === Qt.Key_Down)
+                delta = cols
+        } else {
+            if (key === Qt.Key_Up)
+                delta = -1
+            else if (key === Qt.Key_Down)
+                delta = 1
+        }
+        if (delta === 0)
+            return null
+        const nextRow = row + delta
+        if (nextRow < 0 || nextRow >= backend.folder.count)
+            return null
+        const entry = backend.folder.get(nextRow)
+        if (!entry || !entry.path)
+            return null
+        const livePath = pendingRenames[entry.path] || entry.path
+        const item = livePath === entry.path ? entry : Object.assign({}, entry, {
+            path: livePath,
+            name: livePath.slice(livePath.lastIndexOf("/") + 1)
+        })
+        return { item: item, row: nextRow }
+    }
+    function selectRenameTarget(target, row) {
+        backend.takeSelection()
+        if (view.item && row >= 0)
+            view.item.select(row, false)
+        pane.lastPath = target.path
+        pane.cursorLetGo = false
+    }
+    function openRename(target) {
+        openDialog("RenameDialog.qml", d => {
+            d.stepHandler = {
+                horizontal: pane.viewMode === "grid",
+                adjacent: (item, key) => pane.adjacentRenameTarget(item, key),
+                select: (item, row) => pane.selectRenameTarget(item, row)
+            }
+            d.open(target)
+        })
+    }
     function openNewFolder(folder) {
         if (!folder.startsWith("/")) {
             backend.showMessage(qsTr("Folders can't be made here."))
@@ -360,7 +432,22 @@ FocusScope {
         target: fileOps
         // A pinned folder's pin, or a folder hidden from Home, follows it
         // through a rename, and through undoing and redoing one.
-        function onRenamed(from, to) { places.renamed(from, to) }
+        function onRenamed(from, to) {
+            places.renamed(from, to)
+            let updated = false
+            for (const orig in pane.pendingRenames) {
+                if (pane.pendingRenames[orig] === from) {
+                    if (orig === to)
+                        delete pane.pendingRenames[orig]
+                    else
+                        pane.pendingRenames[orig] = to
+                    updated = true
+                    break
+                }
+            }
+            if (!updated && from !== to)
+                pane.pendingRenames[from] = to
+        }
         function onDone(folder, name) {
             // Done inside a folder opened in place (the list's tree): its
             // item is found by its whole path, now or once the folder's
@@ -429,6 +516,14 @@ FocusScope {
             const leaveUnselected = backend.leaveUnselected()
             const pending = backend.takeSelection()
             const same = backend.folder.path === pane.loadedPath
+            if (!same) {
+                pane.pendingRenames = ({})
+            } else {
+                for (const orig in pane.pendingRenames) {
+                    if (backend.folder.indexOfPath(orig) < 0 || backend.folder.indexOfPath(pane.pendingRenames[orig]) >= 0)
+                        delete pane.pendingRenames[orig]
+                }
+            }
             // A new search starts on its first result; ending one keeps the
             // cursor on what it found.
             const newSearch = backend.folder.query.length > 0
