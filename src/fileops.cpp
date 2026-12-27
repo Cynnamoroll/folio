@@ -2083,18 +2083,22 @@ QString FileOps::resolveTrashedItem(const QString &item, QString *error, const Q
     if (!trimmed.contains(QLatin1Char('/')))
         return findByName(trimmed);
 
-    const QString full = QDir::cleanPath(QFileInfo(trimmed).absoluteFilePath());
-    const QFileInfo fullInfo(full);
-    const QString parent = QDir::cleanPath(fullInfo.absolutePath());
-    const QString canonicalParent = QFileInfo(parent).canonicalFilePath();
-    const QString entryName = fullInfo.fileName();
+    const qsizetype slash = trimmed.lastIndexOf(QLatin1Char('/'));
+    const QString rawParent = slash == 0 ? QStringLiteral("/") : trimmed.left(slash);
+    const QString entryName = trimmed.mid(slash + 1);
     if (entryName.isEmpty() || entryName == QLatin1String(".") || entryName == QLatin1String(".."))
+        return fail(QStringLiteral("not found in Trash."));
+
+    // Resolve the raw parent via the filesystem before collapsing `..`, so a
+    // symlink followed by `..` cannot lexically alias back into Trash/files.
+    const QString canonicalParent = QFileInfo(rawParent).canonicalFilePath();
+    if (canonicalParent.isEmpty())
         return fail(QStringLiteral("not found in Trash."));
 
     for (const QString &dir : roots) {
         const QString filesDir = QDir::cleanPath(dir) + QLatin1String("/files");
         const QString canonicalFilesDir = QFileInfo(filesDir).canonicalFilePath();
-        if (parent == filesDir || (!canonicalParent.isEmpty() && canonicalParent == canonicalFilesDir)) {
+        if (!canonicalFilesDir.isEmpty() && canonicalParent == canonicalFilesDir) {
             const QString candidate = filesDir + QLatin1Char('/') + entryName;
             if (taken(candidate))
                 return candidate;

@@ -6286,6 +6286,46 @@ private slots:
         write(trash + "/info/badinfo.txt.trashinfo", "[Trash Info]\nPath=\n");
         QCOMPARE(FileOps::originalPath(trash + "/files/badinfo.txt"), QString());
     }
+
+    void trashResolveRejectsSymlinkParentTraversal()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const auto guard = dataHomeAt(home.path());
+        const QString trash = home.filePath("Trash");
+        QVERIFY(QDir().mkpath(trash + "/files"));
+        QVERIFY(QDir().mkpath(trash + "/info"));
+        QVERIFY(QDir().mkpath(home.filePath("Work")));
+        QVERIFY(QDir().mkpath(home.filePath("target/sub")));
+
+        write(trash + "/files/foo.txt", "trashed");
+        write(trash + "/info/foo.txt.trashinfo",
+              "[Trash Info]\nPath=" + QUrl::toPercentEncoding(home.filePath("Work/foo.txt"), "/")
+                  + "\nDeletionDate=2026-11-10T12:00:00\n");
+        write(home.filePath("target/foo.txt"), "outside");
+        QVERIFY(QFile::link(home.filePath("target/sub"), trash + "/files/alias"));
+        QVERIFY(QFile::link(home.filePath("nonexistent/sub"), trash + "/files/danglingAlias"));
+
+        // Traversing `..` through a symlink in Trash/files must resolve via the
+        // filesystem instead of lexically collapsing onto the unrelated trashed foo.txt.
+        const QString symlinkTraversal = trash + "/files/alias/../foo.txt";
+        for (const QString &bad : {symlinkTraversal,
+                                   QUrl::fromLocalFile(symlinkTraversal).toString(QUrl::FullyEncoded),
+                                   trash + "/files/danglingAlias/../foo.txt"}) {
+            QString error;
+            QCOMPARE(FileOps::resolveTrashedItem(bad, &error, {trash}), QString());
+            QVERIFY2(!error.isEmpty(), qPrintable("expected error for: " + bad));
+        }
+
+        // The unrelated trashed item stays in Trash and is not restored.
+        QVERIFY(QFileInfo::exists(trash + "/files/foo.txt"));
+        QVERIFY(!QFileInfo::exists(home.filePath("Work/foo.txt")));
+
+        // Normal dot-segment normalization inside Trash/files still resolves.
+        QString error;
+        QCOMPARE(FileOps::resolveTrashedItem(trash + "/files/./foo.txt", &error, {trash}),
+                 trash + "/files/foo.txt");
+    }
 };
 
 QTEST_MAIN(FileOpsTests)
