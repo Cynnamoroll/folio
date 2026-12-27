@@ -8363,6 +8363,87 @@ private slots:
         QTRY_VERIFY(tableView->property("flicking").toBool());
         QTRY_VERIFY(tableView->property("contentY").toReal() > beforeLift + 80.0);
 
+        // Let the touchpad coast finish and verify currentPage (and page
+        // navigation via Page Up / Page Down) updates from the coasted page.
+        QTRY_VERIFY(!tableView->property("flicking").toBool());
+        QQuickItem *pdfPreview = window->property("view").value<QQuickItem *>();
+        QVERIFY(pdfPreview);
+        QObject *pdfView = pdfPreview->property("view").value<QObject *>();
+        QVERIFY(pdfView);
+        QTRY_VERIFY2(pdfView->property("currentPage").toInt() > 0,
+                     qPrintable(QString("after coast: currentPage=%1 contentY=%2")
+                                    .arg(pdfView->property("currentPage").toInt())
+                                    .arg(tableView->property("contentY").toReal())));
+        const auto waitForPositionSettle = [&]() {
+            qreal prev = tableView->property("contentY").toReal();
+            int stable = 0;
+            for (int i = 0; i < 30; ++i) {
+                QTest::qWait(80);
+                const qreal now = tableView->property("contentY").toReal();
+                if (qAbs(now - prev) < 0.001) {
+                    if (++stable >= 2)
+                        return;
+                } else {
+                    stable = 0;
+                }
+                prev = now;
+            }
+        };
+
+        const int pageAfterCoast = pdfView->property("currentPage").toInt();
+        const qreal contentYAfterCoast = tableView->property("contentY").toReal();
+        QVERIFY(QMetaObject::invokeMethod(pdfPreview, "page", Q_ARG(QVariant, -1)));
+        QTRY_COMPARE(pdfView->property("currentPage").toInt(), pageAfterCoast - 1);
+        QTRY_VERIFY(tableView->property("contentY").toReal() < contentYAfterCoast - 200.0);
+        waitForPositionSettle();
+        const qreal contentYAfterPageUp = tableView->property("contentY").toReal();
+        QVERIFY(QMetaObject::invokeMethod(pdfPreview, "page", Q_ARG(QVariant, 1)));
+        QTRY_COMPARE(pdfView->property("currentPage").toInt(), pageAfterCoast);
+        QTRY_VERIFY(tableView->property("contentY").toReal() > contentYAfterPageUp + 200.0);
+        waitForPositionSettle();
+
+        // Scroll back to page 0 and then downward with discrete mouse wheel
+        // notches through KineticScroll to verify smooth wheel scrolling keeps
+        // currentPage and subsequent Page Down/Up navigation in sync.
+        const qreal beforeWheelUp = tableView->property("contentY").toReal();
+        for (int i = 0; i < 60; ++i) {
+            QWheelEvent wheel(center, window->mapToGlobal(center), QPoint(0, 0), QPoint(0, 120),
+                              Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false,
+                              Qt::MouseEventNotSynthesized, pad);
+            QCoreApplication::sendEvent(window, &wheel);
+        }
+        const qreal originY = tableView->property("originY").toReal();
+        QTRY_VERIFY2(tableView->property("contentY").toReal() < beforeWheelUp - 500.0
+                     && tableView->property("contentY").toReal() <= originY + 1.0,
+                     qPrintable(QString("contentY=%1 beforeWheelUp=%2 originY=%3 currentPage=%4")
+                                    .arg(tableView->property("contentY").toReal())
+                                    .arg(beforeWheelUp)
+                                    .arg(originY)
+                                    .arg(pdfView->property("currentPage").toInt())));
+        QTRY_COMPARE(pdfView->property("currentPage").toInt(), 0);
+
+        for (int i = 0; i < 15; ++i) {
+            QWheelEvent wheel(center, window->mapToGlobal(center), QPoint(0, 0), QPoint(0, -120),
+                              Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false,
+                              Qt::MouseEventNotSynthesized, pad);
+            QCoreApplication::sendEvent(window, &wheel);
+        }
+        const qreal expectedDownY = qMin<qreal>(
+            originY + 1400.0,
+            tableView->property("contentHeight").toReal() - tableView->height() - 50.0);
+        QTRY_VERIFY2(tableView->property("contentY").toReal() >= expectedDownY,
+                     qPrintable(QString("after wheel down: contentY=%1 expected>=%2")
+                                    .arg(tableView->property("contentY").toReal())
+                                    .arg(expectedDownY)));
+        QTRY_VERIFY2(pdfView->property("currentPage").toInt() > 0,
+                     qPrintable(QString("after wheel down: currentPage=%1 contentY=%2")
+                                    .arg(pdfView->property("currentPage").toInt())
+                                    .arg(tableView->property("contentY").toReal())));
+        const int pageAfterWheel = pdfView->property("currentPage").toInt();
+        const int nextStep = pageAfterWheel < 4 ? 1 : -1;
+        QVERIFY(QMetaObject::invokeMethod(pdfPreview, "page", Q_ARG(QVariant, nextStep)));
+        QTRY_COMPARE(pdfView->property("currentPage").toInt(), pageAfterWheel + nextStep);
+
         // Switching to another PDF detaches the old TableView cleanly and
         // attaches KineticScroll and flick tuning to the new TableView.
         const QPointer<QQuickItem> oldTable(tableView);
