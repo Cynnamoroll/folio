@@ -8285,6 +8285,130 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    void fileMenuShowsMakeLinkAndPasteAsLink()
+    {
+        QTemporaryDir data, home, targetDir;
+        QVERIFY(data.isValid() && home.isValid() && targetDir.isValid());
+        const auto restore = dataHomeAt(data.path());
+        FileOps::forgetHistory();
+
+        const QString note = home.filePath("notes.txt");
+        const QString sub = home.filePath("sub");
+        write(note, "hello");
+        QVERIFY(QDir(home.path()).mkdir("sub"));
+        QVERIFY(QDir().mkpath(data.filePath("Trash/files")));
+        const QString trashed = data.filePath("Trash/files/old.txt");
+        write(trashed, "old");
+
+        Backend backend(home.path());
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Places places(home.path());
+        Plugins plugins("en", {}, home.filePath("folio.conf"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 800; height: 600; visible: true
+                FileMenu { id: menu }
+                function inspect(target, folder, triggerText) {
+                    menu.show(target, folder)
+                    const entries = []
+                    for (let i = 0; i < menu.count; ++i) {
+                        const entry = menu.itemAt(i)
+                        if (entry && entry.visible && entry.text)
+                            entries.push({ text: entry.text, enabled: entry.enabled })
+                    }
+                    if (triggerText) {
+                        for (let i = 0; i < menu.count; ++i) {
+                            const entry = menu.itemAt(i)
+                            if (entry && entry.visible && entry.text === triggerText) {
+                                entry.triggered()
+                                break
+                            }
+                        }
+                    }
+                    menu.close()
+                    return entries
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FileMenuLinkTest.qml"));
+        std::unique_ptr<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+
+        const auto inspect = [&](const QVariant &target, const QString &folder, const QString &trigger = {}) {
+            QVariant out;
+            QMetaObject::invokeMethod(window.get(), "inspect", Q_RETURN_ARG(QVariant, out),
+                                      Q_ARG(QVariant, target), Q_ARG(QVariant, folder), Q_ARG(QVariant, trigger));
+            return out.toList();
+        };
+        const auto findEntry = [](const QVariantList &entries, const QString &text) -> QVariantMap {
+            for (const QVariant &v : entries) {
+                const QVariantMap map = v.toMap();
+                if (map.value("text").toString() == text)
+                    return map;
+            }
+            return {};
+        };
+
+        // On a file item: Make Link shows right after Duplicate and creates a symlink; Paste as Link is hidden.
+        QGuiApplication::clipboard()->clear();
+        const QVariantMap noteTarget{{"path", note}, {"name", "notes.txt"}, {"isDir", false}, {"mime", "text/plain"}};
+        const QVariantList fileEntries = inspect(noteTarget, home.path(), QStringLiteral("Make Link"));
+        QVERIFY(!findEntry(fileEntries, "Make Link").isEmpty());
+        QVERIFY(findEntry(fileEntries, "Make Link").value("enabled").toBool());
+        QVERIFY(findEntry(fileEntries, "Paste as Link").isEmpty());
+        QVERIFY(QFileInfo(home.filePath("notes (link).txt")).isSymLink());
+        QCOMPARE(QFileInfo(home.filePath("notes (link).txt")).symLinkTarget(), note);
+
+        // On empty space with empty clipboard: Paste as Link shows disabled, Make Link is hidden.
+        const QVariantList emptyIdle = inspect(QVariant(), targetDir.path());
+        QVERIFY(findEntry(emptyIdle, "Make Link").isEmpty());
+        QVERIFY(!findEntry(emptyIdle, "Paste as Link").isEmpty());
+        QVERIFY(!findEntry(emptyIdle, "Paste as Link").value("enabled").toBool());
+
+        // With copied files on clipboard: Paste as Link is enabled on empty space and on folders.
+        fileOps.copy({note});
+        const QVariantList emptyCopied = inspect(QVariant(), targetDir.path(), QStringLiteral("Paste as Link"));
+        QVERIFY(findEntry(emptyCopied, "Paste as Link").value("enabled").toBool());
+        QVERIFY(QFileInfo(targetDir.filePath("notes.txt")).isSymLink());
+        QCOMPARE(QFileInfo(targetDir.filePath("notes.txt")).symLinkTarget(), note);
+
+        const QVariantMap subTarget{{"path", sub}, {"name", "sub"}, {"isDir", true}, {"mime", "inode/directory"}};
+        const QVariantList folderEntries = inspect(subTarget, home.path(), QStringLiteral("Paste as Link"));
+        QVERIFY(findEntry(folderEntries, "Make Link").value("enabled").toBool());
+        QVERIFY(findEntry(folderEntries, "Paste as Link").value("enabled").toBool());
+        QVERIFY(QFileInfo(sub + "/notes.txt").isSymLink());
+        QCOMPARE(QFileInfo(sub + "/notes.txt").symLinkTarget(), note);
+
+        // With cut files on clipboard: Paste is enabled, Paste as Link is disabled.
+        fileOps.cut({note});
+        const QVariantList emptyCut = inspect(QVariant(), targetDir.path());
+        QVERIFY(findEntry(emptyCut, "Paste").value("enabled").toBool());
+        QVERIFY(!findEntry(emptyCut, "Paste as Link").value("enabled").toBool());
+
+        // Trash and plugin views hide both Make Link and Paste as Link.
+        fileOps.copy({note});
+        const QVariantMap trashTarget{{"path", trashed}, {"name", "old.txt"}, {"isDir", false}, {"mime", "text/plain"}};
+        const QVariantList trashEntries = inspect(trashTarget, data.filePath("Trash/files"));
+        QVERIFY(findEntry(trashEntries, "Make Link").isEmpty());
+        QVERIFY(findEntry(trashEntries, "Paste as Link").isEmpty());
+
+        const QVariantMap pluginTarget{{"path", "plugin:demo/item"}, {"name", "item"}, {"isDir", false}};
+        const QVariantList pluginEntries = inspect(pluginTarget, QStringLiteral("plugin:demo"));
+        QVERIFY(findEntry(pluginEntries, "Make Link").isEmpty());
+        QVERIFY(findEntry(pluginEntries, "Paste as Link").isEmpty());
+    }
 };
 
 QTEST_MAIN(UiTests)

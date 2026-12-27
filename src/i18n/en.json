@@ -3,6 +3,8 @@
   "%1 (copy %2)%3": "%1 (copy %2)%3",
   "%1 (copy)%2": "%1 (copy)%2",
   "%1 (default)": "%1 (default)",
+  "%1 (link %2)%3": "%1 (link %2)%3",
+  "%1 (link)%2": "%1 (link)%2",
   "%1 (too small)": "%1 (too small)",
   "%1 B": "%1 B",
   "%1 GB": "%1 GB",
@@ -125,6 +127,7 @@
   "Couldn't copy the link %1.": "Couldn't copy the link %1.",
   "Couldn't create %1.": "Couldn't create %1.",
   "Couldn't create a folder here.": "Couldn't create a folder here.",
+  "Couldn't create a link to %1: %2": "Couldn't create a link to %1: %2",
   "Couldn't delete %Ln items.": {
     "one": "Couldn't delete %Ln item.",
     "other": "Couldn't delete %Ln items."
@@ -254,7 +257,9 @@
   "Kind": "Kind",
   "Leave the password out of the address; enter it when asked to sign in.": "Leave the password out of the address; enter it when asked to sign in.",
   "Link loop": "Link loop",
+  "Links can't be created here.": "Links can't be created here.",
   "Make Executable": "Make Executable",
+  "Make Link": "Make Link",
   "Make Not Executable": "Make Not Executable",
   "Making a preview…": "Making a preview…",
   "Merge": "Merge",
@@ -332,6 +337,7 @@
   "Password": "Password",
   "Paste": "Paste",
   "Paste Into Folder": "Paste Into Folder",
+  "Paste as Link": "Paste as Link",
   "Pause (K)": "Pause (K)",
   "Permission was refused.": "Permission was refused.",
   "Permissions": "Permissions",
@@ -359,6 +365,10 @@
     "other": "Redid extracting %Ln archives."
   },
   "Redid making %1.": "Redid making %1.",
+  "Redid making %Ln links.": {
+    "one": "Redid making %Ln link.",
+    "other": "Redid making %Ln links."
+  },
   "Redid moving %Ln items to the trash.": {
     "one": "Redid moving %Ln item to the trash.",
     "other": "Redid moving %Ln items to the trash."
@@ -483,6 +493,10 @@
     "other": "Undid extracting %Ln archives."
   },
   "Undid making %1.": "Undid making %1.",
+  "Undid making %Ln links.": {
+    "one": "Undid making %Ln link.",
+    "other": "Undid making %Ln links."
+  },
   "Undid moving %Ln items to the trash.": {
     "one": "Undid moving %Ln item to the trash.",
     "other": "Undid moving %Ln items to the trash."
@@ -499,8 +513,10 @@
   "Undo Delete": "Undo Delete",
   "Undo Duplicate": "Undo Duplicate",
   "Undo Extract": "Undo Extract",
+  "Undo Make Link": "Undo Make Link",
   "Undo Move": "Undo Move",
   "Undo New Folder": "Undo New Folder",
+  "Undo Paste as Link": "Undo Paste as Link",
   "Undo Rename": "Undo Rename",
   "Undoing %L1 of %Ln items…": {
     "one": "Undoing %L1 of %Ln item…",

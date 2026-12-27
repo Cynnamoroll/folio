@@ -6142,6 +6142,233 @@ private slots:
         QVERIFY(QFile::exists(clashFrom.filePath("dup.txt")));
         ops.dropClash();
     }
+
+    void makeLinksAndPasteAsLink()
+    {
+        QTemporaryDir data, dir, dest;
+        QVERIFY(data.isValid() && dir.isValid() && dest.isValid());
+        const auto restore = dataHomeAt(data.path());
+        FileOps::forgetHistory();
+
+        const QString file = dir.filePath("file.txt");
+        const QString archive = dir.filePath("archive.tar.gz");
+        const QString percent = dir.filePath("50%2 off.pdf");
+        const QString photos = dir.filePath("Photos");
+        const QString existingLink = dir.filePath("existing");
+        const QString danglingLink = dir.filePath("dangling");
+        write(file, "hello");
+        write(archive, "gz");
+        write(percent, "pct");
+        QVERIFY(QDir(dir.path()).mkdir("Photos"));
+        write(photos + "/pic.jpg", "img");
+        QVERIFY(QFile::link(file, existingLink));
+        QVERIFY(QFile::link("/nonexistent/nowhere", danglingLink));
+
+        FileOps ops;
+        QSignalSpy done(&ops, &FileOps::done);
+        QSignalSpy failed(&ops, &FileOps::failed);
+        QSignalSpy notice(&ops, &FileOps::notice);
+
+        // Make Link on a file: clash-free repeated naming and exact symlink target.
+        ops.makeLinks({file});
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(done.count(), 1);
+        QCOMPARE(done.last().at(0).toString(), dir.path());
+        QCOMPARE(done.last().at(1).toString(), QString("file (link).txt"));
+        QCOMPARE(ops.undoName(), QString("Undo Make Link"));
+        const QFileInfo link1(dir.filePath("file (link).txt"));
+        QVERIFY(link1.isSymLink());
+        QCOMPARE(link1.symLinkTarget(), file);
+        QCOMPARE(contents(link1.filePath()), QByteArray("hello"));
+
+        ops.makeLinks({file});
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(done.last().at(1).toString(), QString("file (link 2).txt"));
+        QVERIFY(QFileInfo(dir.filePath("file (link 2).txt")).isSymLink());
+        QCOMPARE(QFileInfo(dir.filePath("file (link 2).txt")).symLinkTarget(), file);
+
+        // Make Link on a directory, compound extension, placeholder filename,
+        // existing symlink, and broken symlink.
+        ops.makeLinks({photos});
+        QCOMPARE(done.last().at(1).toString(), QString("Photos (link)"));
+        const QFileInfo dirLink(dir.filePath("Photos (link)"));
+        QVERIFY(dirLink.isSymLink());
+        QVERIFY(dirLink.isDir());
+        QCOMPARE(dirLink.symLinkTarget(), photos);
+
+        ops.makeLinks({photos});
+        QCOMPARE(done.last().at(1).toString(), QString("Photos (link 2)"));
+        QVERIFY(QFileInfo(dir.filePath("Photos (link 2)")).isSymLink());
+
+        ops.makeLinks({archive});
+        QCOMPARE(done.last().at(1).toString(), QString("archive (link).tar.gz"));
+        QCOMPARE(QFileInfo(dir.filePath("archive (link).tar.gz")).symLinkTarget(), archive);
+
+        ops.makeLinks({percent});
+        QCOMPARE(done.last().at(1).toString(), QString("50%2 off (link).pdf"));
+        ops.makeLinks({percent});
+        QCOMPARE(done.last().at(1).toString(), QString("50%2 off (link 2).pdf"));
+
+        ops.makeLinks({existingLink});
+        QCOMPARE(done.last().at(1).toString(), QString("existing (link)"));
+        QCOMPARE(QFileInfo(dir.filePath("existing (link)")).readSymLink(), existingLink);
+
+        ops.makeLinks({danglingLink});
+        QCOMPARE(done.last().at(1).toString(), QString("dangling (link)"));
+        QVERIFY(QFileInfo(dir.filePath("dangling (link)")).isSymLink());
+        QCOMPARE(QFileInfo(dir.filePath("dangling (link)")).readSymLink(), danglingLink);
+        QCOMPARE(failed.count(), 0);
+
+        // Paste as Link from clipboard (copied vs cut, clash-free, never overwrites).
+        QGuiApplication::clipboard()->clear();
+        QVERIFY(!ops.canPasteAsLink());
+
+        ops.copy({file, photos});
+        QVERIFY(ops.canPasteAsLink());
+        ops.pasteAsLink(dest.path());
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(done.last().at(0).toString(), dest.path());
+        QCOMPARE(done.last().at(1).toString(), QString("file.txt"));
+        QCOMPARE(ops.undoName(), QString("Undo Paste as Link"));
+        QVERIFY(QFileInfo(dest.filePath("file.txt")).isSymLink());
+        QCOMPARE(QFileInfo(dest.filePath("file.txt")).symLinkTarget(), file);
+        QVERIFY(QFileInfo(dest.filePath("Photos")).isSymLink());
+        QCOMPARE(QFileInfo(dest.filePath("Photos")).symLinkTarget(), photos);
+
+        // Pasting as link again uses clash-free "(link)" names.
+        ops.pasteAsLink(dest.path());
+        QCOMPARE(failed.count(), 0);
+        QVERIFY(QFileInfo(dest.filePath("file (link).txt")).isSymLink());
+        QCOMPARE(QFileInfo(dest.filePath("file (link).txt")).symLinkTarget(), file);
+        QVERIFY(QFileInfo(dest.filePath("Photos (link)")).isSymLink());
+        QCOMPARE(QFileInfo(dest.filePath("Photos (link)")).symLinkTarget(), photos);
+
+        // An existing dangling symlink at the destination name is never overwritten.
+        const QString destDangling = dest.filePath("archive.tar.gz");
+        QVERIFY(QFile::link("/nonexistent/keep", destDangling));
+        ops.copy({archive});
+        ops.pasteAsLink(dest.path());
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(QFileInfo(destDangling).readSymLink(), QString("/nonexistent/keep"));
+        QVERIFY(QFileInfo(dest.filePath("archive (link).tar.gz")).isSymLink());
+        QCOMPARE(QFileInfo(dest.filePath("archive (link).tar.gz")).symLinkTarget(), archive);
+
+        // Cut paths disable canPasteAsLink and pasteAsLink does nothing.
+        const QStringList destBeforeCut = everything(dest.path());
+        ops.cut({file});
+        QVERIFY(ops.canPaste());
+        QVERIFY(!ops.canPasteAsLink());
+        ops.pasteAsLink(dest.path());
+        QCOMPARE(everything(dest.path()), destBeforeCut);
+        QCOMPARE(failed.count(), 0);
+
+        // Undo and Redo of Make Link (multi-item) without touching targets.
+        FileOps::forgetHistory();
+        done.clear();
+        notice.clear();
+        ops.makeLinks({file, photos});
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(ops.undoName(), QString("Undo Make Link"));
+        const QString batchFileLink = dir.filePath("file (link 3).txt");
+        const QString batchDirLink = dir.filePath("Photos (link 3)");
+        QVERIFY(QFileInfo(batchFileLink).isSymLink());
+        QVERIFY(QFileInfo(batchDirLink).isSymLink());
+
+        ops.undo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(failed.count(), 0);
+        QVERIFY(!QFileInfo(batchFileLink).isSymLink() && !QFileInfo::exists(batchFileLink));
+        QVERIFY(!QFileInfo(batchDirLink).isSymLink() && !QFileInfo::exists(batchDirLink));
+        QCOMPARE(contents(file), QByteArray("hello"));
+        QCOMPARE(contents(photos + "/pic.jpg"), QByteArray("img"));
+        QCOMPARE(notice.last().first().toString(), QString("Undid making 2 links."));
+        QCOMPARE(ops.undoName(), QString());
+
+        done.clear();
+        ops.redo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(failed.count(), 0);
+        QVERIFY(QFileInfo(batchFileLink).isSymLink());
+        QCOMPARE(QFileInfo(batchFileLink).symLinkTarget(), file);
+        QVERIFY(QFileInfo(batchDirLink).isSymLink());
+        QCOMPARE(QFileInfo(batchDirLink).symLinkTarget(), photos);
+        QCOMPARE(notice.last().first().toString(), QString("Redid making 2 links."));
+        QCOMPARE(done.count(), 1);
+
+        // Undo and Redo of Paste as Link.
+        QTemporaryDir dest2;
+        QVERIFY(dest2.isValid());
+        ops.copy({file});
+        ops.pasteAsLink(dest2.path());
+        QCOMPARE(ops.undoName(), QString("Undo Paste as Link"));
+        const QString pastedLink = dest2.filePath("file.txt");
+        QVERIFY(QFileInfo(pastedLink).isSymLink());
+        notice.clear();
+        ops.undo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QVERIFY(!QFileInfo(pastedLink).isSymLink() && !QFileInfo::exists(pastedLink));
+        QCOMPARE(contents(file), QByteArray("hello"));
+        QCOMPARE(notice.count(), 1);
+        ops.redo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QVERIFY(QFileInfo(pastedLink).isSymLink());
+        QCOMPARE(QFileInfo(pastedLink).symLinkTarget(), file);
+        QCOMPARE(notice.count(), 2);
+
+        // Replacing a created symlink with a regular file blocks Undo safely.
+        QVERIFY(QFile::remove(pastedLink));
+        write(pastedLink, "replacement");
+        ops.undo();
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(contents(pastedLink), QByteArray("replacement"));
+
+        // Non-local, trash, missing, and unwritable destinations fail cleanly.
+        failed.clear();
+        FileOps::forgetHistory();
+        ops.makeLinks({"plugin:foo/bar"});
+        QCOMPARE(ops.undoName(), QString());
+        QCOMPARE(failed.count(), 0);
+
+        QVERIFY(QDir().mkpath(data.filePath("Trash/files")));
+        write(data.filePath("Trash/files/trashed.txt"), "t");
+        ops.copy({data.filePath("Trash/files/trashed.txt")});
+        QVERIFY(!ops.canPasteAsLink());
+        ops.makeLinks({data.filePath("Trash/files/trashed.txt")});
+        QCOMPARE(ops.undoName(), QString());
+
+        ops.copy({file});
+        ops.pasteAsLink("plugin:foo");
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.last().first().toString(), QString("Links can't be created here."));
+
+        ops.pasteAsLink(dir.filePath("missing-dir"));
+        QCOMPARE(failed.count(), 2);
+        QCOMPARE(failed.last().first().toString(), QString("Links can't be created here."));
+
+        ops.pasteAsLink(data.filePath("Trash/files"));
+        QCOMPARE(failed.count(), 3);
+        QCOMPARE(failed.last().first().toString(), QString("Links can't be created here."));
+
+        ops.makeLinks({dir.filePath("ghost.txt")});
+        QCOMPARE(failed.count(), 4);
+        QCOMPARE(failed.last().first().toString(), QString("ghost.txt is no longer there."));
+
+        if (::geteuid() != 0) {
+            const QString ro = dir.filePath("readonly");
+            QVERIFY(QDir(dir.path()).mkdir("readonly"));
+            const QByteArray encodedRo = QFile::encodeName(ro);
+            QCOMPARE(::chmod(encodedRo.constData(), 0555), 0);
+            const auto restorePerms = qScopeGuard([encodedRo] { ::chmod(encodedRo.constData(), 0755); });
+
+            failed.clear();
+            ops.copy({file});
+            ops.pasteAsLink(ro);
+            QCOMPARE(failed.count(), 1);
+            QVERIFY2(failed.last().first().toString().startsWith("Couldn't create a link to file.txt:"),
+                     qPrintable(failed.last().first().toString()));
+            QVERIFY(everything(ro).isEmpty());
+        }
+    }
 };
 
 QTEST_MAIN(FileOpsTests)

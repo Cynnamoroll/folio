@@ -169,9 +169,22 @@ QStringList FileOps::pathsFrom(const QMimeData *data, bool *cut) {
     return paths;
 }
 
+static bool linkablePath(const QString &path) {
+    return path.startsWith('/') && !FileOps::inTrash(path);
+}
+
 bool FileOps::canPaste() const {
     const auto *clipboard = QGuiApplication::clipboard();
     return clipboard && !pathsFrom(clipboard->mimeData(), nullptr).isEmpty();
+}
+
+bool FileOps::canPasteAsLink() const {
+    const auto *clipboard = QGuiApplication::clipboard();
+    if (!clipboard)
+        return false;
+    bool cut = false;
+    const QStringList paths = pathsFrom(clipboard->mimeData(), &cut);
+    return !cut && std::any_of(paths.cbegin(), paths.cend(), linkablePath);
 }
 
 bool FileOps::isCut(const QString &path) const {
@@ -229,6 +242,21 @@ QString FileOps::freeName(const QString &folder, const QString &name) {
         // filled in again.
         const QString candidate = n == 1 ? QObject::tr("%1 (copy)%2").arg(base, ext)
                                          : QObject::tr("%1 (copy %2)%3").arg(base, QString::number(n), ext);
+        if (!taken(dir.filePath(candidate)))
+            return candidate;
+    }
+}
+
+QString FileOps::freeLinkName(const QString &folder, const QString &name, bool isDir) {
+    const QDir dir(folder);
+    if (!taken(dir.filePath(name)))
+        return name;
+    const int dot = extensionStart(name, isDir);
+    const QString base = dot > 0 ? name.left(dot) : name;
+    const QString ext = dot > 0 ? name.mid(dot) : QString();
+    for (int n = 1;; ++n) {
+        const QString candidate = n == 1 ? QObject::tr("%1 (link)%2").arg(base, ext)
+                                         : QObject::tr("%1 (link %2)%3").arg(base, QString::number(n), ext);
         if (!taken(dir.filePath(candidate)))
             return candidate;
     }
@@ -324,8 +352,8 @@ static bool copyFile(const QString &from, const QString &to, FileOps::Job *job, 
 // Where a step's item is now, and where flipping it takes it (empty for
 // into the trash, where it goes under a name found then).
 static std::pair<QString, QString> ends(const FileOps::Step &step) {
-    // A folder removed is nowhere, and comes back where it was.
-    if (step.folder)
+    // A folder or link removed is nowhere, and comes back where it was.
+    if (step.folder || step.link)
         return step.gone ? std::pair{QString(), step.path} : std::pair{step.path, QString()};
     if (!step.trash)
         return {step.path, step.other};
@@ -895,6 +923,17 @@ void FileOps::paste(const QString &folder) {
     transferOrQueue(paths, folder, cut ? Move : Copy, cut);
 }
 
+void FileOps::pasteAsLink(const QString &folder) {
+    const auto *clipboard = QGuiApplication::clipboard();
+    if (!clipboard)
+        return;
+    bool cut = false;
+    const QStringList paths = pathsFrom(clipboard->mimeData(), &cut);
+    if (paths.isEmpty() || cut)
+        return;
+    createLinks(paths, folder, PastingLink);
+}
+
 bool FileOps::sameDrive(const QString &path, const QString &folder) {
     // QStorageInfo follows a link, but a link is on the drive of the folder
     // it's in, wherever it leads.
@@ -1373,6 +1412,84 @@ void FileOps::duplicate(const QString &path) {
     const QFileInfo info(path);
     // A copy beside itself never clashes, so there's nothing to ask.
     startTransfer({path}, info.absolutePath(), Copy, false, {}, true);
+}
+
+void FileOps::makeLinks(const QStringList &paths) {
+    createLinks(paths, {}, MakingLink);
+}
+
+void FileOps::createLinks(const QStringList &paths, const QString &destinationFolder, Kind kind) {
+    if (paths.isEmpty() || !idle())
+        return;
+    const bool fixedFolder = !destinationFolder.isEmpty();
+    const QString targetDir = fixedFolder ? QDir::cleanPath(destinationFolder) : QString();
+    if (fixedFolder && (!targetDir.startsWith('/') || !QFileInfo(targetDir).isDir() || inTrash(targetDir))) {
+        emit failed(tr("Links can't be created here."));
+        return;
+    }
+
+    QList<Step> steps;
+    QStringList failures;
+    QString firstFolder, firstName;
+    QSet<QString> seen;
+
+    for (const QString &raw : paths) {
+        if (!raw.startsWith('/'))
+            continue;
+        const QString clean = QDir::cleanPath(raw);
+        if (seen.contains(clean))
+            continue;
+        seen.insert(clean);
+        if (inTrash(clean))
+            continue;
+        const QFileInfo info(clean);
+        const QString name = info.fileName();
+        if (name.isEmpty())
+            continue;
+        if (!taken(clean)) {
+            failures << tr("%1 is no longer there.").arg(name);
+            continue;
+        }
+        const QString folder = fixedFolder ? targetDir : info.absolutePath();
+        if (!folder.startsWith('/') || !QFileInfo(folder).isDir() || inTrash(folder)) {
+            failures << tr("Links can't be created here.");
+            continue;
+        }
+        const bool isDir = info.isDir();
+        QString linkName, linkPath;
+        int why = 0;
+        for (int tries = 0; tries < 64; ++tries) {
+            linkName = freeLinkName(folder, name, isDir);
+            linkPath = QDir(folder).filePath(linkName);
+            if (::symlink(QFile::encodeName(clean).constData(), QFile::encodeName(linkPath).constData()) == 0) {
+                why = 0;
+                break;
+            }
+            why = errno;
+            if (why != EEXIST)
+                break;
+        }
+        if (why != 0) {
+            failures << tr("Couldn't create a link to %1: %2").arg(name, QString::fromLocal8Bit(strerror(why)));
+            continue;
+        }
+        Step step{false, linkPath, clean};
+        step.link = true;
+        steps << identified(step);
+        if (firstName.isEmpty()) {
+            firstFolder = folder;
+            firstName = linkName;
+        }
+    }
+
+    if (!steps.isEmpty()) {
+        remember({kind, firstName, int(steps.size()), steps});
+        emit done(firstFolder, firstName);
+    }
+    if (!failures.isEmpty()) {
+        failures.removeDuplicates();
+        emit failed(failures.join(' '));
+    }
 }
 
 QString FileOps::archiveName(const QStringList &paths, const QString &folder) {
@@ -2294,6 +2411,8 @@ QString FileOps::undoName() const {
     case Copying: return tr("Undo Copy");
     case Duplicating: return tr("Undo Duplicate");
     case MakingFolder: return tr("Undo New Folder");
+    case MakingLink: return tr("Undo Make Link");
+    case PastingLink: return tr("Undo Paste as Link");
     case Compressing: return tr("Undo Compress");
     case Extracting: return tr("Undo Extract");
     case Trashing: return tr("Undo Delete");
@@ -2316,6 +2435,10 @@ static QString didMessage(const FileOps::Change &change, bool undoing) {
         return undoing ? FileOps::tr("Undid duplicating %1.").arg(name) : FileOps::tr("Redid duplicating %1.").arg(name);
     case FileOps::MakingFolder:
         return undoing ? FileOps::tr("Undid making %1.").arg(name) : FileOps::tr("Redid making %1.").arg(name);
+    case FileOps::MakingLink:
+    case FileOps::PastingLink:
+        return undoing ? FileOps::tr("Undid making %Ln links.", "", n)
+                       : FileOps::tr("Redid making %Ln links.", "", n);
     case FileOps::Compressing:
         return undoing ? FileOps::tr("Undid compressing into %1.").arg(name)
                        : FileOps::tr("Redid compressing into %1.").arg(name);
@@ -2396,6 +2519,28 @@ static bool flip(FileOps::Step &step, QString *error, FileOps::Job *job, QList<F
             return false;
         }
         // Removed, it keeps the inode it had; made again, it has another.
+        step.gone = !step.gone;
+        if (!step.gone) {
+            const FileOps::Step was = step;
+            step = identified(step);
+            if (job && was.inode != 0 && step.inode != 0)
+                job->renumbered << FileOps::Job::Renumbered{was.device, was.inode, step.device, step.inode};
+        }
+        return true;
+    }
+    if (step.link) {
+        const QByteArray path = QFile::encodeName(step.path);
+        const QString name = QFileInfo(step.path).fileName();
+        if (step.gone) {
+            if (::symlink(QFile::encodeName(step.other).constData(), path.constData()) != 0) {
+                *error = FileOps::tr("Couldn't create a link to %1: %2")
+                             .arg(QFileInfo(step.other).fileName(), QString::fromLocal8Bit(strerror(errno)));
+                return false;
+            }
+        } else if (::unlink(path.constData()) != 0) {
+            *error = FileOps::tr("Couldn't remove %1.").arg(name);
+            return false;
+        }
         step.gone = !step.gone;
         if (!step.gone) {
             const FileOps::Step was = step;
@@ -2524,7 +2669,7 @@ void FileOps::step(bool undoing) {
                         emit renamed(step.other, step.path);
             // What's back in a folder is selected there, as after a paste.
             for (const Step &step : result.steps.mid(result.left))
-                if (!step.folder && (!step.trash || step.other.isEmpty())) {
+                if (!step.folder && !(step.link && step.gone) && (!step.trash || step.other.isEmpty())) {
                     const QFileInfo item(step.path);
                     emit done(item.absolutePath(), item.fileName());
                     break;

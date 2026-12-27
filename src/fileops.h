@@ -27,6 +27,7 @@ class FileOps : public QObject {
     Q_PROPERTY(QString busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(qreal progress READ progress NOTIFY progressChanged)
     Q_PROPERTY(bool canPaste READ canPaste NOTIFY clipboardChanged)
+    Q_PROPERTY(bool canPasteAsLink READ canPasteAsLink NOTIFY clipboardChanged)
     Q_PROPERTY(int cutCount READ cutCount NOTIFY clipboardChanged)
     Q_PROPERTY(QVariantMap clash READ clash NOTIFY clashChanged)
     Q_PROPERTY(QString undoName READ undoName NOTIFY historyChanged)
@@ -50,6 +51,7 @@ public:
     // known fraction yet (idle, measuring folders, or open-ended work).
     qreal progress() const { return m_progress; }
     bool canPaste() const;
+    bool canPasteAsLink() const;
     // How many items the clipboard holds cut, and whether `path` is one or inside one, which the views draw dimmer.
     int cutCount() const { return int(m_cut.size()); }
     Q_INVOKABLE bool isCut(const QString &path) const;
@@ -90,6 +92,10 @@ public:
         // drive and inode it had. One a move stopped partway made, which
         // undo removes once what arrived in it is back, starts there.
         bool folder = false, gone = false;
+        // A symbolic link created by Make Link or Paste as Link: `path` is the
+        // link and `other` is its target. Undo unlinks it (`gone`), and redo
+        // recreates it pointing to `other`.
+        bool link = false;
         uint mode = 0;
         timespec modified{};
         // What an undo or redo stopped partway had moved of an item, put
@@ -97,7 +103,7 @@ public:
         bool back = false;
     };
     // What undo names: the kind of change, and the item or how many.
-    enum Kind { Renaming, Moving, Copying, Duplicating, MakingFolder, Compressing, Extracting, Trashing };
+    enum Kind { Renaming, Moving, Copying, Duplicating, MakingFolder, MakingLink, PastingLink, Compressing, Extracting, Trashing };
     struct Change {
         Kind kind;
         QString name;
@@ -114,6 +120,9 @@ public:
     Q_INVOKABLE void cut(const QStringList &paths);
     Q_INVOKABLE void yank(const QStringList &paths);
     Q_INVOKABLE void paste(const QString &folder);
+    // Creates symbolic links in `folder` pointing to each copied local item on
+    // the clipboard (never for cut items, and never overwriting what's there).
+    Q_INVOKABLE void pasteAsLink(const QString &folder);
     // Files dropped on a folder: moved when they're on the same drive,
     // copied from another drive, or as Ctrl (copy) and Shift (move) say.
     // Returns Qt::MoveAction when every file moved, Qt::CopyAction when
@@ -134,6 +143,8 @@ public:
 
     // A copy beside the original, named "(copy)".
     Q_INVOKABLE void duplicate(const QString &path);
+    // Symbolic links beside each item in its parent folder, named "(link)".
+    Q_INVOKABLE void makeLinks(const QStringList &paths);
     // Packs the items into a .zip beside them (bsdtar, from libarchive).
     Q_INVOKABLE void compress(const QStringList &paths);
     // Whether these are all archives bsdtar can unpack (zip, tar and its
@@ -255,6 +266,8 @@ public:
     // A name in `folder` that isn't taken, not even by a link that leads
     // nowhere: the name itself, or "name (copy).ext", "name (copy 2).ext"...
     static QString freeName(const QString &folder, const QString &name);
+    // Like freeName(), using "(link)" / "(link 2)" when `name` is taken.
+    static QString freeLinkName(const QString &folder, const QString &name, bool isDir);
     // Copies `from` to `to`, a folder with all it holds. Moving, each file
     // is removed once it's copied and each folder once it's empty; what
     // can't be removed is left where it is.
@@ -421,6 +434,9 @@ protected:
 private:
     void startTransfer(const QStringList &paths, const QString &folder, Mode mode, bool releaseClipboard,
                        const QHash<QString, Choice> &choices = {}, bool duplicating = false);
+    // Creates symbolic links to `paths` in `destinationFolder` (or beside each
+    // item when `destinationFolder` is empty), recording one undoable `kind`.
+    void createLinks(const QStringList &paths, const QString &destinationFolder, Kind kind);
     // Remembers a change for undo, forgetting what was undone before it.
     static void remember(const Change &change);
     // Has every change remembered follow the items `job` made again under

@@ -1,15 +1,15 @@
 import QtQuick
 
 // The right-click menu. On an item: Open, Open With (each app that can, and
-// any other that takes a file or a folder), Preview, Rename, Duplicate,
-// Copy, Cut, Paste Into, Copy Path, Compress, Extract (for archives), Make
-// Executable (for one's own files), Burn (for disk images), plugins' own
-// actions for it, Share (whatever plugins offer for it), Pin, Terminal,
-// Trash. On empty space: Undo, Paste, New Folder,
-// Copy Path, Terminal, hidden files. In the trash: Restore, Empty Trash and
-// Delete…, without the entries that change files or plugins' actions. On a
-// plugin's item: Open, and nothing for files. Entries show their keys, so
-// the menu also teaches the shortcuts.
+// any other that takes a file or a folder), Preview, Rename, Duplicate, Make
+// Link, Copy, Cut, Paste Into, Paste as Link, Copy Path, Compress, Extract
+// (for archives), Make Executable (for one's own files), Burn (for disk
+// images), plugins' own actions for it, Share (whatever plugins offer for it),
+// Pin, Terminal, Trash. On empty space: Undo, Paste, Paste as Link, New
+// Folder, Copy Path, Terminal, hidden files. In the trash: Restore, Empty
+// Trash and Delete…, without the entries that change files or plugins'
+// actions. On a plugin's item: Open, and nothing for files. Entries show their
+// keys, so the menu also teaches the shortcuts.
 FolioMenu {
     id: fileMenu
     trackShift: true
@@ -188,6 +188,11 @@ FolioMenu {
         onTriggered: fileOps.duplicate(fileMenu.target.path)
     }
     FolioMenuItem {
+        shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles && fileMenu.target.path.startsWith("/")
+        text: qsTr("Make Link")
+        onTriggered: fileOps.makeLinks(fileMenu.paths)
+    }
+    FolioMenuItem {
         shown: fileMenu.forItem && fileMenu.forFiles
         text: qsTr("Copy")
         keys: "Ctrl+C"
@@ -205,6 +210,13 @@ FolioMenu {
         keys: fileMenu.forItem ? "" : "Ctrl+V"
         enabled: fileOps.canPaste
         onTriggered: fileOps.paste(fileMenu.forItem ? fileMenu.target.path : fileMenu.folder)
+    }
+    FolioMenuItem {
+        shown: !fileMenu.trashView && (!fileMenu.forItem || fileMenu.forFolder) && fileMenu.forFiles
+               && (fileMenu.forItem ? fileMenu.target.path.startsWith("/") : fileMenu.folder.startsWith("/"))
+        text: qsTr("Paste as Link")
+        enabled: !!fileOps.canPasteAsLink
+        onTriggered: fileOps.pasteAsLink(fileMenu.forItem ? fileMenu.target.path : fileMenu.folder)
     }
     FolioMenuItem {
         shown: fileMenu.forFiles
