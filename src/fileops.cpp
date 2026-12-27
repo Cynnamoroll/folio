@@ -1,6 +1,7 @@
 #include "fileops.h"
 #include "disks.h"
 #include "foldermodel.h"
+#include "labels.h"
 #include "notifications.h"
 #include "previewer.h"
 
@@ -1307,6 +1308,7 @@ struct Outcome {
     QString error;
     QStringList failures;
     QList<FileOps::Step> steps;
+    QList<std::pair<QString, QString>> labelMoves;
     // Undoing, how many changes are left that weren't undone.
     qsizetype left = 0;
 };
@@ -1354,9 +1356,18 @@ void FileOps::startTransfer(const QStringList &paths, const QString &folder, Mod
             if (releaseClipboard && result.error.isEmpty() && !job.cancelled
                 && pathsFrom(QGuiApplication::clipboard()->mimeData(), &cut) == paths && cut)
                 QGuiApplication::clipboard()->clear();
-            if (!result.steps.isEmpty())
+            if (!result.steps.isEmpty()) {
+                for (const Step &step : result.steps) {
+                    if (step.folder)
+                        continue;
+                    if (step.trash && !step.other.isEmpty())
+                        Labels::instance()->renamed(step.path, step.other);
+                    else if (!step.trash && !step.other.isEmpty() && step.other != step.path)
+                        Labels::instance()->renamed(step.other, step.path);
+                }
                 remember({duplicating ? Duplicating : moving ? Moving : Copying, name, int(result.made.size()),
                           result.steps});
+            }
             if (!result.error.isEmpty())
                 emit failed(result.error);
             else if (job.cancelled)
@@ -1816,8 +1827,12 @@ void FileOps::trash(const QStringList &paths) {
         return result;
     };
     auto done = [this, name = QFileInfo(paths.first()).fileName()](const Outcome &result, const Job &job) {
-        if (!result.steps.isEmpty())
+        if (!result.steps.isEmpty()) {
+            for (const Step &step : result.steps)
+                if (!step.other.isEmpty())
+                    Labels::instance()->renamed(step.path, step.other);
             remember({Trashing, name, int(result.steps.size()), result.steps});
+        }
         if (!result.failures.isEmpty())
             emit failed(tr("Couldn't move to the trash: %1").arg(QLocale().createSeparatedList(result.failures)));
         else if (job.cancelled)
@@ -2095,14 +2110,17 @@ void FileOps::restore(const QStringList &paths) {
             eachOutermost(paths, job, [&](const QString &path) {
                 QString error;
                 const QString to = restoreOne(path, &error, &job);
-                if (!to.isEmpty())
+                if (!to.isEmpty()) {
                     result.made = {to};
-                else if (!error.isEmpty())
+                    result.labelMoves.append({path, to});
+                } else if (!error.isEmpty())
                     result.failures << error;
             });
             return result;
         },
         [this, count](const Outcome &result, const Job &job) {
+            for (const auto &[from, to] : result.labelMoves)
+                Labels::instance()->renamed(from, to);
             if (!result.failures.isEmpty())
                 emit failed(result.failures.join(' '));
             else if (job.cancelled)
@@ -2135,7 +2153,13 @@ void FileOps::deleteForever(const QStringList &paths) {
         });
         return result;
     };
-    auto done = [this](const Outcome &result, const Job &job) {
+    auto done = [this, paths](const Outcome &result, const Job &job) {
+        QStringList deleted;
+        for (const QString &p : paths)
+            if (!result.failures.contains(p) && !QFileInfo::exists(p) && !QFileInfo(p).isSymLink())
+                deleted << p;
+        if (!deleted.isEmpty())
+            Labels::instance()->removed(deleted);
         if (!result.failures.isEmpty())
             emit failed(tr("Couldn't delete %Ln items.", "", result.failures.size()));
         else if (job.cancelled)
@@ -2180,6 +2204,12 @@ void FileOps::emptyTrash() {
             return count;
         },
         [this](int count, const Job &job) {
+            if (!job.cancelled) {
+                QStringList trashFiles;
+                for (const QString &dir : trashDirs())
+                    trashFiles << dir + QStringLiteral("/files");
+                Labels::instance()->removed(trashFiles);
+            }
             if (job.cancelled)
                 sayStopped(job);
             else
@@ -2206,6 +2236,7 @@ QString FileOps::rename(const QString &path, const QString &name) {
         return taken(destination) ? tr("%1 already exists here.").arg(clean)
                                   : tr("Couldn't rename %1.").arg(info.fileName());
     remember({Renaming, info.fileName(), 1, {identified({false, destination, path})}});
+    Labels::instance()->renamed(path, destination);
     emit renamed(path, destination);
     emit done(info.absolutePath(), clean);
     return {};
@@ -2478,7 +2509,22 @@ void FileOps::step(bool undoing) {
             job.total = steps.size();
             result.left = steps.size();
             QList<Step> moved;
-            while (result.left > 0 && !job.cancelled && flip(steps[result.left - 1], &result.error, &job, &moved)) {
+            while (result.left > 0 && !job.cancelled) {
+                Step &current = steps[result.left - 1];
+                const bool wasFolder = current.folder;
+                const bool wasTrash = current.trash;
+                const QString prevPath = current.path;
+                const QString prevOther = current.other;
+                if (!flip(current, &result.error, &job, &moved))
+                    break;
+                if (!wasFolder) {
+                    if (!wasTrash)
+                        result.labelMoves.append({prevPath, current.path});
+                    else if (prevOther.isEmpty() && !current.other.isEmpty())
+                        result.labelMoves.append({prevPath, current.other});
+                    else if (!prevOther.isEmpty() && current.other.isEmpty())
+                        result.labelMoves.append({prevOther, current.path});
+                }
                 --result.left;
                 ++job.done;
             }
@@ -2518,6 +2564,8 @@ void FileOps::step(bool undoing) {
                 emit notice(didMessage(change, undoing));
             // A rename undone or redone moves the item back or on again;
             // each flipped step is now at `path`, from `other`.
+            for (const auto &[from, to] : result.labelMoves)
+                Labels::instance()->renamed(from, to);
             if (change.kind == Renaming)
                 for (const Step &step : result.steps.mid(result.left))
                     if (!step.trash && !step.folder)
