@@ -1815,6 +1815,301 @@ private slots:
         QTRY_VERIFY(backend.path() == emptyDir && !backend.folder()->loading());
         QTRY_COMPARE(placeholder->property("text").toString(), QStringLiteral("Empty"));
     }
+
+    void scriptsDiscoverExecutableAndSkipNonExecutableAndHidden()
+    {
+        QTemporaryDir data, external;
+        QVERIFY(data.isValid() && external.isValid());
+        const auto guard = dataHomeAt(data.path());
+
+        QCOMPARE(Scripts::defaultFolders(),
+                 QStringList({data.filePath("folio/scripts"), data.filePath("nautilus/scripts")}));
+        QVERIFY(Scripts::discover().isEmpty());
+
+        auto writeScript = [](const QString &path, const QByteArray &body = "#!/bin/sh\nexit 0\n", bool exec = true) {
+            QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(body);
+            file.close();
+            QFileDevice::Permissions perms = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+            if (exec)
+                perms |= QFileDevice::ExeOwner;
+            QVERIFY(file.setPermissions(perms));
+        };
+
+        const QString folio = data.filePath("folio/scripts");
+        writeScript(folio + "/run.sh");
+        writeScript(folio + "/notes.txt", "plain text\n", false);
+        writeScript(folio + "/.hidden.sh");
+        writeScript(folio + "/.hidden_dir/inside.sh");
+        QVERIFY(QDir().mkpath(folio + "/empty_dir"));
+        writeScript(folio + "/nonexec_dir/readme.md", "docs\n", false);
+
+        writeScript(external.filePath("target_exec.sh"));
+        writeScript(external.filePath("target_nonexec.sh"), "no exec\n", false);
+        QVERIFY(QFile::link(external.filePath("target_exec.sh"), folio + "/linked.sh"));
+        QVERIFY(QFile::link(external.filePath("target_nonexec.sh"), folio + "/linked_nonexec.sh"));
+        QVERIFY(QFile::link(external.filePath("missing.sh"), folio + "/broken.sh"));
+
+        const QList<Scripts::Entry> found = Scripts::discover();
+        QCOMPARE(found.size(), 2);
+        QCOMPARE(found[0].name, QStringLiteral("linked.sh"));
+        QVERIFY(!found[0].isFolder());
+        QCOMPARE(found[0].path, folio + "/linked.sh");
+        QCOMPARE(found[1].name, QStringLiteral("run.sh"));
+        QVERIFY(!found[1].isFolder());
+        QCOMPARE(found[1].path, folio + "/run.sh");
+    }
+
+    void scriptsSupportNestedSubfoldersAndPreventSymlinkCycles()
+    {
+        QTemporaryDir data, external;
+        QVERIFY(data.isValid() && external.isValid());
+        const auto guard = dataHomeAt(data.path());
+
+        auto writeScript = [](const QString &path) {
+            QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("#!/bin/sh\nexit 0\n");
+            file.close();
+            QVERIFY(file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        };
+
+        const QString root = data.filePath("folio/scripts");
+        writeScript(root + "/TopScript");
+        writeScript(root + "/Media/Convert");
+        writeScript(root + "/Media/Images/Resize");
+        writeScript(external.filePath("helper.sh"));
+        QVERIFY(QFile::link(external.path(), root + "/Shared"));
+
+        // Direct self-cycle, parent cycle, and mutual two-directory cycle.
+        QVERIFY(QFile::link(root, root + "/loop_root"));
+        QVERIFY(QFile::link(root + "/Media", root + "/Media/loop_parent"));
+        writeScript(root + "/CycleA/scriptA");
+        QVERIFY(QDir().mkpath(root + "/CycleB"));
+        QVERIFY(QFile::link(root + "/CycleB", root + "/CycleA/toB"));
+        QVERIFY(QFile::link(root + "/CycleA", root + "/CycleB/toA"));
+
+        const QList<Scripts::Entry> found = Scripts::discover();
+        auto findByName = [](const QList<Scripts::Entry> &list, const QString &name) -> const Scripts::Entry * {
+            for (const Scripts::Entry &e : list)
+                if (e.name == name)
+                    return &e;
+            return nullptr;
+        };
+
+        QVERIFY(!findByName(found, QStringLiteral("loop_root")));
+
+        const Scripts::Entry *top = findByName(found, QStringLiteral("TopScript"));
+        QVERIFY(top && !top->isFolder());
+        QCOMPARE(top->path, root + "/TopScript");
+
+        const Scripts::Entry *shared = findByName(found, QStringLiteral("Shared"));
+        QVERIFY(shared && shared->isFolder() && shared->children.size() == 1);
+        QCOMPARE(shared->children[0].name, QStringLiteral("helper.sh"));
+
+        const Scripts::Entry *media = findByName(found, QStringLiteral("Media"));
+        QVERIFY(media && media->isFolder());
+        QCOMPARE(media->children.size(), 2);
+        QCOMPARE(media->children[0].name, QStringLiteral("Convert"));
+        QVERIFY(!media->children[0].isFolder());
+        QCOMPARE(media->children[1].name, QStringLiteral("Images"));
+        QVERIFY(media->children[1].isFolder());
+        QCOMPARE(media->children[1].children.size(), 1);
+        QCOMPARE(media->children[1].children[0].name, QStringLiteral("Resize"));
+        QCOMPARE(media->children[1].children[0].path, root + "/Media/Images/Resize");
+
+        const Scripts::Entry *cycleA = findByName(found, QStringLiteral("CycleA"));
+        QVERIFY(cycleA && cycleA->isFolder() && cycleA->children.size() == 1);
+        QCOMPARE(cycleA->children[0].name, QStringLiteral("scriptA"));
+
+        const Scripts::Entry *cycleB = findByName(found, QStringLiteral("CycleB"));
+        QVERIFY(cycleB && cycleB->isFolder() && cycleB->children.size() == 1);
+        QCOMPARE(cycleB->children[0].name, QStringLiteral("toA"));
+        QVERIFY(cycleB->children[0].isFolder() && cycleB->children[0].children.size() == 1);
+        QCOMPARE(cycleB->children[0].children[0].name, QStringLiteral("scriptA"));
+    }
+
+    void scriptsDeduplicateWithFolioPrecedence()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        const auto guard = dataHomeAt(data.path());
+
+        auto writeScript = [](const QString &path, bool exec = true) {
+            QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("#!/bin/sh\nexit 0\n");
+            file.close();
+            QFileDevice::Permissions perms = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+            if (exec)
+                perms |= QFileDevice::ExeOwner;
+            QVERIFY(file.setPermissions(perms));
+        };
+
+        const QString folio = data.filePath("folio/scripts");
+        const QString nautilus = data.filePath("nautilus/scripts");
+
+        writeScript(folio + "/dup.sh");
+        writeScript(folio + "/only_folio.sh");
+        writeScript(folio + "/Tools/shared.sh");
+        writeScript(folio + "/Tools/folio_tool.sh");
+        writeScript(folio + "/conflict");
+        writeScript(folio + "/dir_wins/inner.sh");
+        writeScript(folio + "/nonexec_shadow.sh", false);
+
+        writeScript(nautilus + "/dup.sh");
+        writeScript(nautilus + "/only_nautilus.sh");
+        writeScript(nautilus + "/Tools/shared.sh");
+        writeScript(nautilus + "/Tools/nautilus_tool.sh");
+        writeScript(nautilus + "/conflict/nested.sh");
+        writeScript(nautilus + "/dir_wins");
+        writeScript(nautilus + "/nonexec_shadow.sh");
+
+        const QList<Scripts::Entry> found = Scripts::discover();
+        auto findByName = [](const QList<Scripts::Entry> &list, const QString &name) -> const Scripts::Entry * {
+            for (const Scripts::Entry &e : list)
+                if (e.name == name)
+                    return &e;
+            return nullptr;
+        };
+
+        QCOMPARE(found.size(), 7);
+        const Scripts::Entry *dup = findByName(found, QStringLiteral("dup.sh"));
+        QVERIFY(dup && !dup->isFolder());
+        QCOMPARE(dup->path, folio + "/dup.sh");
+
+        const Scripts::Entry *onlyFolio = findByName(found, QStringLiteral("only_folio.sh"));
+        QVERIFY(onlyFolio && onlyFolio->path == folio + "/only_folio.sh");
+
+        const Scripts::Entry *onlyNautilus = findByName(found, QStringLiteral("only_nautilus.sh"));
+        QVERIFY(onlyNautilus && onlyNautilus->path == nautilus + "/only_nautilus.sh");
+
+        const Scripts::Entry *conflict = findByName(found, QStringLiteral("conflict"));
+        QVERIFY(conflict && !conflict->isFolder() && conflict->path == folio + "/conflict");
+
+        const Scripts::Entry *dirWins = findByName(found, QStringLiteral("dir_wins"));
+        QVERIFY(dirWins && dirWins->isFolder() && dirWins->children.size() == 1);
+        QCOMPARE(dirWins->children[0].path, folio + "/dir_wins/inner.sh");
+
+        const Scripts::Entry *nonExecShadow = findByName(found, QStringLiteral("nonexec_shadow.sh"));
+        QVERIFY(nonExecShadow && nonExecShadow->path == nautilus + "/nonexec_shadow.sh");
+
+        const Scripts::Entry *tools = findByName(found, QStringLiteral("Tools"));
+        QVERIFY(tools && tools->isFolder() && tools->children.size() == 3);
+        QCOMPARE(tools->children[0].name, QStringLiteral("folio_tool.sh"));
+        QCOMPARE(tools->children[0].path, folio + "/Tools/folio_tool.sh");
+        QCOMPARE(tools->children[1].name, QStringLiteral("nautilus_tool.sh"));
+        QCOMPARE(tools->children[1].path, nautilus + "/Tools/nautilus_tool.sh");
+        QCOMPARE(tools->children[2].name, QStringLiteral("shared.sh"));
+        QCOMPARE(tools->children[2].path, folio + "/Tools/shared.sh");
+
+        Plugins plugins(QStringLiteral("en"), {data.filePath("no-plugins")}, data.filePath("folio.conf"));
+        QCOMPARE(plugins.scripts(), Scripts::toVariantList(found));
+    }
+
+    void scriptsRunDetachedWithArgsWorkingDirAndNautilusEnv()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString workDir = dir.filePath("work folder");
+        QVERIFY(QDir().mkpath(workDir));
+        const QString fileA = workDir + "/hello world.txt";
+        const QString fileB = workDir + "/note#1.txt";
+        write(fileA, "a");
+        write(fileB, "b");
+
+        const QString uriA = QUrl::fromLocalFile(fileA).toString(QUrl::FullyEncoded);
+        const QString uriB = QUrl::fromLocalFile(fileB).toString(QUrl::FullyEncoded);
+        const QString uriWork = QUrl::fromLocalFile(workDir).toString(QUrl::FullyEncoded);
+
+        // Environment variable formatting for selection, empty space, and Recents.
+        {
+            const QProcessEnvironment env = Scripts::environment({fileA, fileB}, workDir);
+            QCOMPARE(env.value("NAUTILUS_SCRIPT_SELECTED_FILE_PATHS"), fileA + "\n" + fileB + "\n");
+            QCOMPARE(env.value("NAUTILUS_SCRIPT_SELECTED_URIS"), uriA + "\n" + uriB + "\n");
+            QCOMPARE(env.value("NAUTILUS_SCRIPT_CURRENT_URI"), uriWork);
+        }
+        {
+            const QProcessEnvironment env = Scripts::environment({}, workDir);
+            QVERIFY(env.contains("NAUTILUS_SCRIPT_SELECTED_FILE_PATHS"));
+            QCOMPARE(env.value("NAUTILUS_SCRIPT_SELECTED_FILE_PATHS"), QString());
+            QVERIFY(env.contains("NAUTILUS_SCRIPT_SELECTED_URIS"));
+            QCOMPARE(env.value("NAUTILUS_SCRIPT_SELECTED_URIS"), QString());
+            QCOMPARE(env.value("NAUTILUS_SCRIPT_CURRENT_URI"), uriWork);
+        }
+        {
+            const QProcessEnvironment env = Scripts::environment({fileA}, QStringLiteral("recent:"));
+            QCOMPARE(env.value("NAUTILUS_SCRIPT_CURRENT_URI"), uriWork);
+        }
+
+        auto writeRecorder = [](const QString &scriptPath, const QString &outFile) {
+            QFile file(scriptPath);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            const QByteArray body =
+                "#!/bin/sh\n"
+                "out='" + outFile.toUtf8() + "'\n"
+                "tmp=\"$out.tmp\"\n"
+                "{\n"
+                "  printf 'PWD=%s\\n' \"$PWD\"\n"
+                "  printf 'ARGC=%s\\n' \"$#\"\n"
+                "  for a in \"$@\"; do\n"
+                "    printf 'ARG=%s\\n' \"$a\"\n"
+                "  done\n"
+                "  printf 'PATHS_START\\n%sPATHS_END\\n' \"$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS\"\n"
+                "  printf 'URIS_START\\n%sURIS_END\\n' \"$NAUTILUS_SCRIPT_SELECTED_URIS\"\n"
+                "  printf 'CURRENT=%s\\n' \"$NAUTILUS_SCRIPT_CURRENT_URI\"\n"
+                "} > \"$tmp\" && mv \"$tmp\" \"$out\"\n";
+            file.write(body);
+            file.close();
+            QVERIFY(file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        };
+
+        // Detached launch with multiple selected files.
+        const QString outSelected = dir.filePath("selected.out");
+        const QString scriptSelected = dir.filePath("record_selected.sh");
+        writeRecorder(scriptSelected, outSelected);
+        QString error;
+        QVERIFY2(Scripts::run(scriptSelected, {fileA, fileB}, workDir, &error), qPrintable(error));
+        QVERIFY(error.isEmpty());
+        QTRY_VERIFY(QFile::exists(outSelected));
+        const QString expectedSelected =
+            "PWD=" + QFileInfo(workDir).canonicalFilePath() + "\n"
+            "ARGC=2\n"
+            "ARG=" + fileA + "\n"
+            "ARG=" + fileB + "\n"
+            "PATHS_START\n" + fileA + "\n" + fileB + "\nPATHS_END\n"
+            "URIS_START\n" + uriA + "\n" + uriB + "\nURIS_END\n"
+            "CURRENT=" + uriWork + "\n";
+        QCOMPARE(QString::fromUtf8(contents(outSelected)), expectedSelected);
+
+        // Detached launch on empty space passes zero args and empty selection vars.
+        const QString outEmpty = dir.filePath("empty.out");
+        const QString scriptEmpty = dir.filePath("record_empty.sh");
+        writeRecorder(scriptEmpty, outEmpty);
+        QVERIFY2(Scripts::run(scriptEmpty, {}, workDir, &error), qPrintable(error));
+        QTRY_VERIFY(QFile::exists(outEmpty));
+        const QString expectedEmpty =
+            "PWD=" + QFileInfo(workDir).canonicalFilePath() + "\n"
+            "ARGC=0\n"
+            "PATHS_START\nPATHS_END\n"
+            "URIS_START\nURIS_END\n"
+            "CURRENT=" + uriWork + "\n";
+        QCOMPARE(QString::fromUtf8(contents(outEmpty)), expectedEmpty);
+
+        // Non-executable or missing scripts fail cleanly with an error.
+        const QString nonExec = dir.filePath("no_exec.sh");
+        write(nonExec, "#!/bin/sh\nexit 0\n");
+        QVERIFY(QFile::setPermissions(nonExec, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        QVERIFY(!Scripts::run(nonExec, {fileA}, workDir, &error));
+        QVERIFY(!error.isEmpty());
+        error.clear();
+        QVERIFY(!Scripts::run(dir.filePath("missing.sh"), {fileA}, workDir, &error));
+        QVERIFY(!error.isEmpty());
+    }
 };
 
 QTEST_MAIN(PluginsTests)
