@@ -33,6 +33,8 @@ FolioDialog {
         field.select(0, dot > 0 ? dot : name.length)
     }
     function openNewFolder(where) {
+        if (stepHandler && stepHandler.close)
+            stepHandler.close()
         stepHandler = null
         problem = ""
         item = null
@@ -42,6 +44,8 @@ FolioDialog {
         field.selectAll()
     }
     function close() {
+        if (stepHandler && stepHandler.close)
+            stepHandler.close()
         stepHandler = null
         item = null
         folder = ""
@@ -55,17 +59,15 @@ FolioDialog {
         close()
     }
     function step(key) {
-        const next = stepHandler ? stepHandler.adjacent(item, key) : null
         problem = fileOps.rename(item.path, field.text)
         if (problem.length > 0)
             return
+        const next = stepHandler ? stepHandler.next(key) : null
         if (!next) {
             close()
             return
         }
-        if (stepHandler && stepHandler.select)
-            stepHandler.select(next.item, next.row)
-        open(next.item)
+        open(next)
     }
 
     // On the dialog, not the field, so Escape still cancels after Tab has

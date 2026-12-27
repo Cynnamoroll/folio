@@ -95,28 +95,13 @@ FocusScope {
         dialogLoader.source = qml
         init(dialogLoader.item)
     }
-    // Paths renamed in this pane since the last folder reload, so stepping
-    // back onto an item during continuous rename before the watcher reloads
-    // still opens its live path on disk.
-    property var pendingRenames: ({})
-    function renameModelRow(path) {
-        const direct = backend.folder.indexOfPath(path)
-        if (direct >= 0 && !pendingRenames[path])
-            return direct
-        for (const orig in pendingRenames) {
-            if (pendingRenames[orig] === path) {
-                const row = backend.folder.indexOfPath(orig)
-                if (row >= 0)
-                    return row
-            }
-        }
-        return -1
-    }
-    function adjacentRenameTarget(target, key) {
-        if (!target || !target.path)
-            return null
-        const row = renameModelRow(target.path)
-        if (row < 0)
+    // Snapshot of the folder's visible order for the active rename session:
+    // stepping follows the starting order even after re-sorts, and remaps
+    // paths (and expanded descendants) in place as items are renamed.
+    property var renameSession: null
+    function stepRenameSession(key) {
+        const session = pane.renameSession
+        if (!session)
             return null
         let delta = 0
         if (viewMode === "grid") {
@@ -138,21 +123,17 @@ FocusScope {
         }
         if (delta === 0)
             return null
-        const nextRow = row + delta
-        if (nextRow < 0 || nextRow >= backend.folder.count)
+        const nextIndex = session.index + delta
+        if (nextIndex < 0 || nextIndex >= session.items.length)
             return null
-        const entry = backend.folder.get(nextRow)
-        if (!entry || !entry.path)
-            return null
-        const livePath = pendingRenames[entry.path] || entry.path
-        const item = livePath === entry.path ? entry : Object.assign({}, entry, {
-            path: livePath,
-            name: livePath.slice(livePath.lastIndexOf("/") + 1)
-        })
-        return { item: item, row: nextRow }
+        session.index = nextIndex
+        const next = session.items[nextIndex]
+        selectRenameTarget(next)
+        return { path: next.path, isDir: next.isDir }
     }
-    function selectRenameTarget(target, row) {
+    function selectRenameTarget(target) {
         backend.takeSelection()
+        const row = backend.folder.indexOfPath(target.path)
         if (view.item && row >= 0)
             view.item.select(row, false)
         pane.lastPath = target.path
@@ -160,12 +141,27 @@ FocusScope {
     }
     function openRename(target) {
         openDialog("RenameDialog.qml", d => {
-            d.stepHandler = {
-                horizontal: pane.viewMode === "grid",
-                adjacent: (item, key) => pane.adjacentRenameTarget(item, key),
-                select: (item, row) => pane.selectRenameTarget(item, row)
+            const startRow = target && target.path ? backend.folder.indexOfPath(target.path) : -1
+            if (startRow >= 0) {
+                const items = []
+                const count = backend.folder.count
+                for (let i = 0; i < count; ++i) {
+                    const entry = backend.folder.get(i)
+                    items.push({ path: entry.path, isDir: !!entry.isDir })
+                }
+                pane.renameSession = { items: items, index: startRow }
+                d.stepHandler = {
+                    horizontal: pane.viewMode === "grid",
+                    next: key => pane.stepRenameSession(key),
+                    close: () => { pane.renameSession = null }
+                }
+                const first = items[startRow]
+                d.open({ path: first.path, isDir: first.isDir })
+            } else {
+                pane.renameSession = null
+                d.stepHandler = null
+                d.open(target)
             }
-            d.open(target)
         })
     }
     function openNewFolder(folder) {
@@ -383,8 +379,11 @@ FocusScope {
     Connections {
         target: backend
         function onPathChanged() {
+            pane.renameSession = null
             if (dialogLoader.item && dialogLoader.item.creating)
                 dialogLoader.item.close()
+            else if (dialogLoader.item && dialogLoader.item.stepHandler)
+                dialogLoader.item.stepHandler = null
         }
         function onSelectRequested(name) { if (view.item) view.item.select(backend.folder.indexOf(name), false) }
         function onSelectPathRequested(path) {
@@ -434,19 +433,17 @@ FocusScope {
         // through a rename, and through undoing and redoing one.
         function onRenamed(from, to) {
             places.renamed(from, to)
-            let updated = false
-            for (const orig in pane.pendingRenames) {
-                if (pane.pendingRenames[orig] === from) {
-                    if (orig === to)
-                        delete pane.pendingRenames[orig]
-                    else
-                        pane.pendingRenames[orig] = to
-                    updated = true
-                    break
-                }
+            const session = pane.renameSession
+            if (!session || from === to)
+                return
+            const prefix = from + "/"
+            for (let i = 0; i < session.items.length; ++i) {
+                const entry = session.items[i]
+                if (entry.path === from)
+                    entry.path = to
+                else if (entry.path.startsWith(prefix))
+                    entry.path = to + entry.path.slice(from.length)
             }
-            if (!updated && from !== to)
-                pane.pendingRenames[from] = to
         }
         function onDone(folder, name) {
             // Done inside a folder opened in place (the list's tree): its
@@ -516,14 +513,6 @@ FocusScope {
             const leaveUnselected = backend.leaveUnselected()
             const pending = backend.takeSelection()
             const same = backend.folder.path === pane.loadedPath
-            if (!same) {
-                pane.pendingRenames = ({})
-            } else {
-                for (const orig in pane.pendingRenames) {
-                    if (backend.folder.indexOfPath(orig) < 0 || backend.folder.indexOfPath(pane.pendingRenames[orig]) >= 0)
-                        delete pane.pendingRenames[orig]
-                }
-            }
             // A new search starts on its first result; ending one keeps the
             // cursor on what it found.
             const newSearch = backend.folder.query.length > 0
@@ -557,7 +546,8 @@ FocusScope {
             // Remembered here too: put on the row it was already on, the
             // cursor doesn't signal a move, and an item from the folder
             // before would stay remembered.
-            pane.lastPath = backend.folder.get(view.item.currentIndex).path || ""
+            if (!pane.renameSession || row >= 0)
+                pane.lastPath = backend.folder.get(view.item.currentIndex).path || ""
         }
     }
 
