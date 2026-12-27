@@ -1018,7 +1018,10 @@ private slots:
         QVERIFY(backend.message().contains("isn't a folder"));
 
         // An item in a different column isn't in the current listing.
+        backend.mount(QUrl::fromLocalFile(localDir.path()).toString(), "Device", false);
+        QVERIFY(backend.mounter()->busy());
         backend.open(gvfsSub);
+        QVERIFY(!backend.mounter()->busy());
         QCOMPARE(backend.path(), localDir.path());
         QTRY_COMPARE(backend.path(), gvfsSub);
 

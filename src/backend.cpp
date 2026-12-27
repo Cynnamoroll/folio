@@ -432,6 +432,7 @@ void Backend::open(const QString &path) {
         if (row < 0) {
             // Another column's item may not be in the current listing.
             setBusy({});
+            m_mounter.abandon();
             probePath(clean, false, [this, path](const ArrivalProbe &probe) {
                 if (probe.isDir)
                     navigate(probe.targetPath);
