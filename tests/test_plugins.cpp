@@ -1938,10 +1938,12 @@ private slots:
         const QString stlPath = home.filePath("part.stl");
         const QString otherStlPath = home.filePath("other.stl");
         const QString wrlPath = home.filePath("scene.wrl");
+        const QString pdfPath = home.filePath("bad.pdf");
         const QString txtPath = home.filePath("note.txt");
         write(stlPath, "solid\n");
         write(otherStlPath, "solid\n");
         write(wrlPath, "#VRML V2.0 utf8\n");
+        write(pdfPath, "%PDF-1.4\n");
         write(txtPath, "hello\n");
 
         const QString infoPath = home.filePath("preview-info");
@@ -1967,6 +1969,10 @@ private slots:
 
         writePlugin(folder.path(), "missing-bin",
                     R"({"folio": 1, "preview": {"command": ["folio-no-such-previewer"], "types": ["model/vrml"]}})");
+
+        writePlugin(folder.path(), "failing",
+                    R"({"folio": 1, "preview": {"command": ["./fail"], "types": ["application/pdf"]}})",
+                    {{"fail", "#!/bin/sh\nexit 1\n"}});
 
         writePlugin(folder.path(), "quick",
                     R"({"folio": 1, "preview": {"command": ["./quick", "--once"], "types": ["text/plain"]}})",
@@ -2041,12 +2047,20 @@ private slots:
         QTRY_VERIFY2(backend.message().startsWith(prefix) && backend.message().size() > prefix.size(),
                      qPrintable(backend.message()));
 
+        // A non-zero exit from an external previewer reports the previewed file.
+        backend.dismissMessage();
+        backend.togglePreview(pdfPath);
+        QTRY_COMPARE(backend.message(), QStringLiteral("The preview closed unexpectedly on bad.pdf."));
+        QTRY_VERIFY(!backend.previewing());
+
         // After an external previewer finishes or fails, resetPreview() gives a
-        // fresh QProcess with no leftover working directory, arguments, or error state.
+        // fresh QProcess with no leftover working directory, arguments, or error state;
+        // a clean exit (0) leaves message() empty.
         backend.dismissMessage();
         backend.togglePreview(txtPath);
         QTRY_VERIFY(QFileInfo::exists(quickInfoPath));
         QTRY_VERIFY(!backend.previewing());
+        QCoreApplication::processEvents();
         QVERIFY(backend.message().isEmpty());
         const QStringList quickLines = QString::fromUtf8(contents(quickInfoPath)).split('\n', Qt::KeepEmptyParts);
         QVERIFY(quickLines.size() >= 3);

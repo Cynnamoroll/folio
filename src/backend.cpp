@@ -999,11 +999,11 @@ void Backend::resetPreview() {
             previewSaid(QString::fromUtf8(m_preview->readLine()).trimmed());
     });
     connect(m_preview.get(), &QProcess::stateChanged, this, &Backend::previewingChanged);
-    connect(m_preview.get(), &QProcess::finished, this, [this](int, QProcess::ExitStatus status) {
+    connect(m_preview.get(), &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus status) {
         // A decoder that crashed took down the preview, not Folio; say so
         // rather than letting the window just vanish. Closing it from here
         // ends it with SIGTERM, which QProcess also reports as a crash.
-        if (status == QProcess::CrashExit && !m_closingPreview)
+        if (!m_closingPreview && (status == QProcess::CrashExit || (m_externalPreview && exitCode != 0)))
             setMessage(tr("The preview closed unexpectedly on %1.").arg(QFileInfo(m_previewed).fileName()));
     });
     connect(m_preview.get(), &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
