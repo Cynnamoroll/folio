@@ -6204,12 +6204,14 @@ private slots:
         QCOMPARE(FileOps::resolveTrashedItem(QUrl::fromLocalFile(trash + "/files/notes 1.txt").toString(QUrl::FullyEncoded),
                                              &error, {trash}),
                  trash + "/files/notes 1.txt");
+        QCOMPARE(FileOps::resolveTrashedItem(home.filePath("Work/notes 1.txt"), &error, {trash}),
+                 trash + "/files/notes 1.txt");
 
-        // Rejects missing, traversal, nested, empty, and out-of-trash paths.
+        // Rejects missing, traversal, nested, empty, and untrashed out-of-trash paths.
         for (const QString &bad : {QString(), QString("."), QString(".."), QString("/"),
                                    QString("trash:///"), QString("trash:///.."), QString("trash:///project/keep.txt"),
                                    QString("trash:///a%2Fb"), trash + "/files/project/keep.txt",
-                                   home.filePath("Work/notes 1.txt"), trash + "/files/missing.txt"}) {
+                                   home.filePath("Work/untrashed.txt"), trash + "/files/missing.txt"}) {
             error.clear();
             QCOMPARE(FileOps::resolveTrashedItem(bad, &error, {trash}), QString());
             QVERIFY2(!error.isEmpty(), qPrintable("expected error for: " + bad));
@@ -6325,6 +6327,85 @@ private slots:
         QString error;
         QCOMPARE(FileOps::resolveTrashedItem(trash + "/files/./foo.txt", &error, {trash}),
                  trash + "/files/foo.txt");
+    }
+
+    void trashHandlesDuplicateOriginsAndOriginalPathLookups()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const auto guard = dataHomeAt(home.path());
+        const QString trash = home.filePath("Trash");
+        QVERIFY(QDir().mkpath(trash + "/files"));
+        QVERIFY(QDir().mkpath(trash + "/info"));
+
+        auto makeTrashed = [&](const QString &name, const QString &orig, const QString &date, const QByteArray &data) {
+            write(trash + "/files/" + name, data);
+            QByteArray info = "[Trash Info]\nPath=" + QUrl::toPercentEncoding(orig, "/") + "\n";
+            if (!date.isEmpty())
+                info += "DeletionDate=" + date.toUtf8() + "\n";
+            write(trash + "/info/" + name + ".trashinfo", info);
+        };
+
+        const QString notesOrig = home.filePath("Work/notes.txt");
+        makeTrashed("notes.txt", notesOrig, "2026-12-01T10:00:00", "old");
+        makeTrashed("other.txt", home.filePath("Work/other.txt"), "2026-12-10T10:00:00", "other");
+        makeTrashed("notes.txt.2", notesOrig, "2026-12-20T15:30:00", "new");
+        makeTrashed("report.pdf.2", home.filePath("Work/report.pdf"), "2026-12-18T08:00:00", "pdf");
+        makeTrashed("nodate.txt", home.filePath("Work/nodate.txt"), {}, "nodate");
+        makeTrashed("nodate.txt.2", home.filePath("Work/nodate.txt"), "2026-12-05T08:00:00", "dated");
+        QVERIFY(QDir().mkpath(trash + "/files/proj"));
+        QVERIFY(QDir().mkpath(trash + "/files/proj.2"));
+        write(trash + "/info/proj.trashinfo",
+              "[Trash Info]\nPath=" + QUrl::toPercentEncoding(home.filePath("Work/proj"), "/")
+                  + "\nDeletionDate=2026-12-02T09:00:00\n");
+        write(trash + "/info/proj.2.trashinfo",
+              "[Trash Info]\nPath=" + QUrl::toPercentEncoding(home.filePath("Work/proj"), "/")
+                  + "\nDeletionDate=2026-12-22T09:00:00\n");
+        makeTrashed("child.txt", home.filePath("Work/proj/sub/child.txt"), "2026-12-25T09:00:00", "child");
+
+        // sortTrashedForRestore orders newer equal-origin copies first while keeping parent-before-child order.
+        QCOMPARE(FileOps::sortTrashedForRestore({
+                     trash + "/files/notes.txt",
+                     trash + "/files/other.txt",
+                     trash + "/files/notes.txt.2",
+                     trash + "/files/child.txt",
+                     trash + "/files/proj",
+                     trash + "/files/proj.2",
+                     trash + "/files/nodate.txt",
+                     trash + "/files/nodate.txt.2",
+                 }),
+                 QStringList({
+                     trash + "/files/notes.txt.2",
+                     trash + "/files/notes.txt",
+                     trash + "/files/other.txt",
+                     trash + "/files/proj.2",
+                     trash + "/files/proj",
+                     trash + "/files/nodate.txt.2",
+                     trash + "/files/nodate.txt",
+                     trash + "/files/child.txt",
+                 }));
+
+        // Bare name matching multiple copies fails as ambiguous, naming both newest-first with dates.
+        QString error;
+        QCOMPARE(FileOps::resolveTrashedItem("notes.txt", &error, {trash}), QString());
+        QVERIFY2(error.contains("ambiguous"), qPrintable(error));
+        QVERIFY2(error.contains("notes.txt.2"), qPrintable(error));
+        QVERIFY2(error.contains("notes.txt ("), qPrintable(error));
+        QVERIFY2(error.contains("2026-12-20T15:30:00"), qPrintable(error));
+        QVERIFY2(error.contains("2026-12-01T10:00:00"), qPrintable(error));
+        QVERIFY2(error.indexOf("2026-12-20T15:30:00") < error.indexOf("2026-12-01T10:00:00"), qPrintable(error));
+
+        // Explicit suffixed entry name resolves the specific copy.
+        error.clear();
+        QCOMPARE(FileOps::resolveTrashedItem("notes.txt.2", &error, {trash}), trash + "/files/notes.txt.2");
+
+        // Original bare name resolves the sole suffixed entry when only report.pdf.2 is in Trash.
+        error.clear();
+        QCOMPARE(FileOps::resolveTrashedItem("report.pdf", &error, {trash}), trash + "/files/report.pdf.2");
+
+        // Original path resolves to the newest copy.
+        error.clear();
+        QCOMPARE(FileOps::resolveTrashedItem(notesOrig, &error, {trash}), trash + "/files/notes.txt.2");
     }
 };
 

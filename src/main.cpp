@@ -49,6 +49,7 @@ static void printRestoreUsage(FILE *out) {
             "usage: %s\n"
             "\n"
             "Restore items from Trash to their original paths without overwriting existing files.\n"
+            "Each ITEM may be a Trash entry name, an original path, or a trash:/// URI.\n"
             "\n"
             "Options:\n"
             "  --all         Restore all items in Trash\n"

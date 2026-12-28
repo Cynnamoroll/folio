@@ -300,11 +300,12 @@ public:
     // Every top-level item in `dirs` (or trashDirs() when empty), as full
     // paths under each trash's files/ directory.
     static QStringList trashedItems(const QStringList &dirs = {});
-    // Resolves a CLI item specifier (entry name, trash:/// URI, or full path
-    // under a trash's files/ directory) to its path in Trash; returns empty
-    // with `error` set when missing or ambiguous.
+    // Resolves a CLI item specifier (entry or original name, original path,
+    // trash:/// URI, or path under a trash's files/ directory) to its path in
+    // Trash; returns empty with `error` set when missing or ambiguous.
     static QString resolveTrashedItem(const QString &item, QString *error, const QStringList &dirs = {});
-    // Orders trashed paths so parent destinations come before child destinations.
+    // Orders trashed paths so parent destinations come before child destinations,
+    // and newer copies before older copies for equal origins.
     static QStringList sortTrashedForRestore(const QStringList &trashedPaths);
     // Restores one item; returns where it went, or empty with `error` set.
     // When `renameOnClash` is false, refuses to overwrite an existing destination.
