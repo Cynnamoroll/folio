@@ -6406,6 +6406,23 @@ private slots:
         // Original path resolves to the newest copy.
         error.clear();
         QCOMPARE(FileOps::resolveTrashedItem(notesOrig, &error, {trash}), trash + "/files/notes.txt.2");
+
+        // An exact suffixed Trash entry name that also matches another item's original filename is ambiguous.
+        const QString docsReport = home.filePath("docs/report");
+        const QString docsReport2 = home.filePath("docs/report.2");
+        makeTrashed("report.2", docsReport, "2026-12-21T09:00:00", "r1");
+        makeTrashed("report.2.2", docsReport2, "2026-12-23T11:15:00", "r2");
+        error.clear();
+        QCOMPARE(FileOps::resolveTrashedItem("report.2", &error, {trash}), QString());
+        QCOMPARE(error,
+                 QStringLiteral("ambiguous item in Trash: report.2.2 (%1, 2026-12-23T11:15:00), report.2 (%2, 2026-12-21T09:00:00)")
+                     .arg(QDir::cleanPath(docsReport2), QDir::cleanPath(docsReport)));
+        error.clear();
+        QCOMPARE(FileOps::resolveTrashedItem("report", &error, {trash}), trash + "/files/report.2");
+        error.clear();
+        QCOMPARE(FileOps::resolveTrashedItem("report.2.2", &error, {trash}), trash + "/files/report.2.2");
+        error.clear();
+        QCOMPARE(FileOps::resolveTrashedItem("notes.txt.2", &error, {trash}), trash + "/files/notes.txt.2");
     }
 };
 

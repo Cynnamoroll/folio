@@ -2092,13 +2092,6 @@ QString FileOps::resolveTrashedItem(const QString &item, QString *error, const Q
             return fail(QStringLiteral("not found in Trash."));
 
         const QStringList exactMatches = findExactEntries(trimmed);
-        if (exactMatches.size() == 1) {
-            const QString orig = originalPath(exactMatches.first());
-            const QString cleanOrig = orig.isEmpty() ? QString() : QDir::cleanPath(orig);
-            const QString origName = cleanOrig.isEmpty() ? QString() : QFileInfo(cleanOrig).fileName();
-            if (!origName.isEmpty() && origName != trimmed)
-                return exactMatches.first();
-        }
 
         struct Match {
             QString path;
@@ -2118,7 +2111,7 @@ QString FileOps::resolveTrashedItem(const QString &item, QString *error, const Q
         for (const QString &exact : exactMatches) {
             const QString orig = originalPath(exact);
             const QString cleanOrig = orig.isEmpty() ? QString() : QDir::cleanPath(orig);
-            if (!cleanOrig.isEmpty())
+            if (!cleanOrig.isEmpty() && QFileInfo(cleanOrig).fileName() == trimmed)
                 exactOriginals.insert(cleanOrig);
             addMatch(exact, cleanOrig);
         }
