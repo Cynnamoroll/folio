@@ -280,84 +280,167 @@ bool Labels::setLabel(const QStringList &paths, const QString &label) {
     return true;
 }
 
-void Labels::renamed(const QString &from, const QString &to) {
-    renamed(QList<QPair<QString, QString>>{{from, to}});
-}
+bool Labels::applyChanges(const QList<Change> &changes) {
+    for (const Change &c : changes)
+        if (c.kind == Change::Set && !c.target.isEmpty() && !isValid(c.target))
+            return false;
 
-void Labels::renamed(const QList<QPair<QString, QString>> &moves) {
-    struct Move {
-        QString before;
-        QString after;
-        QString beforePrefix;
-        QString afterPrefix;
+    struct Op {
+        Change::Kind kind;
+        QString path;
+        QString pathPrefix;
+        QString target;
+        QString targetPrefix;
+        QString *captured = nullptr;
     };
-    QList<Move> normalized;
-    normalized.reserve(moves.size());
-    for (const auto &[from, to] : moves) {
-        const QString before = normalizePath(from);
-        const QString after = normalizePath(to);
-        if (before.isEmpty() || after.isEmpty() || before == after)
-            continue;
-        normalized.append({
-            before,
-            after,
-            before.endsWith(QLatin1Char('/')) ? before : before + QLatin1Char('/'),
-            after.endsWith(QLatin1Char('/')) ? after : after + QLatin1Char('/'),
-        });
+
+    QList<Op> ops;
+    ops.reserve(changes.size());
+    QList<QString *> emptyCaptures;
+    bool hasNonEmptySet = false;
+    for (const Change &c : changes) {
+        const QString clean = normalizePath(c.path);
+        switch (c.kind) {
+        case Change::Rename: {
+            const QString after = normalizePath(c.target);
+            if (clean.isEmpty() || after.isEmpty() || clean == after)
+                continue;
+            ops.append({
+                Change::Rename,
+                clean,
+                clean.endsWith(QLatin1Char('/')) ? clean : clean + QLatin1Char('/'),
+                after,
+                after.endsWith(QLatin1Char('/')) ? after : after + QLatin1Char('/'),
+                nullptr,
+            });
+            break;
+        }
+        case Change::Remove:
+            if (clean.isEmpty()) {
+                if (c.captured)
+                    emptyCaptures.append(c.captured);
+                continue;
+            }
+            ops.append({
+                Change::Remove,
+                clean,
+                clean.endsWith(QLatin1Char('/')) ? clean : clean + QLatin1Char('/'),
+                {},
+                {},
+                c.captured,
+            });
+            break;
+        case Change::Set:
+            if (clean.isEmpty())
+                continue;
+            if (!c.target.isEmpty())
+                hasNonEmptySet = true;
+            ops.append({Change::Set, clean, {}, c.target, {}, nullptr});
+            break;
+        }
     }
-    if (normalized.isEmpty())
-        return;
+    if (ops.isEmpty()) {
+        for (QString *out : std::as_const(emptyCaptures))
+            out->clear();
+        return true;
+    }
+
     ensureLoaded();
 
-    bool touched = false;
+    bool touched = hasNonEmptySet;
     for (auto it = m_labels.cbegin(); it != m_labels.cend() && !touched; ++it) {
         const QString &k = it.key();
-        for (const Move &m : std::as_const(normalized)) {
-            if (k == m.before || k.startsWith(m.beforePrefix) || k == m.after || k.startsWith(m.afterPrefix)) {
+        for (const Op &op : std::as_const(ops)) {
+            if (op.kind == Change::Rename) {
+                if (k == op.path || k.startsWith(op.pathPrefix) || k == op.target || k.startsWith(op.targetPrefix)) {
+                    touched = true;
+                    break;
+                }
+            } else if (op.kind == Change::Remove) {
+                if (k == op.path || k.startsWith(op.pathPrefix)) {
+                    touched = true;
+                    break;
+                }
+            } else if (k == op.path) {
                 touched = true;
                 break;
             }
         }
     }
-    if (!touched)
-        return;
+    if (!touched) {
+        for (QString *out : std::as_const(emptyCaptures))
+            out->clear();
+        for (const Op &op : std::as_const(ops))
+            if (op.captured)
+                op.captured->clear();
+        return true;
+    }
 
     const QString filePath = storageFile();
     QDir().mkpath(QFileInfo(filePath).absolutePath());
     QLockFile lock(filePath + QStringLiteral(".lock"));
     lock.setStaleLockTime(5000);
     if (!lock.lock())
-        return;
+        return false;
 
+    bool existed = false;
     bool ok = false;
-    const QHash<QString, QString> disk = readFile(filePath, nullptr, &ok);
+    const QHash<QString, QString> disk = readFile(filePath, &existed, &ok);
     if (!ok)
-        return;
+        return false;
 
     QHash<QString, QString> updated = disk;
-    for (const Move &m : std::as_const(normalized)) {
-        if (updated.isEmpty())
+    QList<QPair<QString *, QString>> captures;
+    for (const Op &op : std::as_const(ops)) {
+        switch (op.kind) {
+        case Change::Rename: {
+            if (updated.isEmpty())
+                break;
+            QHash<QString, QString> next;
+            next.reserve(updated.size());
+            for (auto it = updated.cbegin(); it != updated.cend(); ++it) {
+                const QString &k = it.key();
+                if (k == op.path)
+                    next.insert(op.target, it.value());
+                else if (k.startsWith(op.pathPrefix))
+                    next.insert(op.targetPrefix + k.mid(op.pathPrefix.size()), it.value());
+                else if (k == op.target || k.startsWith(op.targetPrefix))
+                    continue;
+                else
+                    next.insert(k, it.value());
+            }
+            updated = std::move(next);
             break;
-        QHash<QString, QString> next;
-        next.reserve(updated.size());
-        for (auto it = updated.cbegin(); it != updated.cend(); ++it) {
-            const QString &k = it.key();
-            if (k == m.before)
-                next.insert(m.after, it.value());
-            else if (k.startsWith(m.beforePrefix))
-                next.insert(m.afterPrefix + k.mid(m.beforePrefix.size()), it.value());
-            else if (k == m.after || k.startsWith(m.afterPrefix))
-                continue;
-            else
-                next.insert(k, it.value());
         }
-        updated = std::move(next);
+        case Change::Remove:
+            if (op.captured)
+                captures.append({op.captured, updated.value(op.path)});
+            for (auto it = updated.begin(); it != updated.end();) {
+                const QString &k = it.key();
+                if (k == op.path || k.startsWith(op.pathPrefix))
+                    it = updated.erase(it);
+                else
+                    ++it;
+            }
+            break;
+        case Change::Set:
+            if (op.target.isEmpty())
+                updated.remove(op.path);
+            else
+                updated.insert(op.path, op.target);
+            break;
+        }
     }
 
-    if (updated != disk) {
+    if (updated != disk || (!existed && !updated.isEmpty())) {
         if (!writeFile(filePath, updated))
-            return;
+            return false;
     }
+
+    for (QString *out : std::as_const(emptyCaptures))
+        out->clear();
+    for (const auto &[out, value] : std::as_const(captures))
+        *out = value;
 
     const QHash<QString, QString> previous = std::move(m_labels);
     m_labels = std::move(updated);
@@ -368,73 +451,25 @@ void Labels::renamed(const QList<QPair<QString, QString>> &moves) {
     const QStringList affected = diffPaths(previous, m_labels);
     if (!affected.isEmpty())
         emit changed(affected);
+    return true;
+}
+
+void Labels::renamed(const QString &from, const QString &to) {
+    applyChanges({{Change::Rename, from, to}});
+}
+
+void Labels::renamed(const QList<QPair<QString, QString>> &moves) {
+    QList<Change> changes;
+    changes.reserve(moves.size());
+    for (const auto &[from, to] : moves)
+        changes.append({Change::Rename, from, to});
+    applyChanges(changes);
 }
 
 void Labels::removed(const QStringList &paths) {
-    if (paths.isEmpty())
-        return;
-    ensureLoaded();
-    if (m_labels.isEmpty())
-        return;
-
-    QStringList targets;
-    QStringList prefixes;
-    for (const QString &raw : paths) {
-        const QString clean = normalizePath(raw);
-        if (clean.isEmpty())
-            continue;
-        targets << clean;
-        prefixes << (clean.endsWith(QLatin1Char('/')) ? clean : clean + QLatin1Char('/'));
-    }
-    if (targets.isEmpty())
-        return;
-
-    auto matches = [&](const QString &key) {
-        for (qsizetype i = 0; i < targets.size(); ++i)
-            if (key == targets.at(i) || key.startsWith(prefixes.at(i)))
-                return true;
-        return false;
-    };
-
-    bool any = false;
-    for (auto it = m_labels.cbegin(); it != m_labels.cend(); ++it) {
-        if (matches(it.key())) {
-            any = true;
-            break;
-        }
-    }
-    if (!any)
-        return;
-
-    const QString filePath = storageFile();
-    QDir().mkpath(QFileInfo(filePath).absolutePath());
-    QLockFile lock(filePath + QStringLiteral(".lock"));
-    lock.setStaleLockTime(5000);
-    if (!lock.lock())
-        return;
-
-    bool ok = false;
-    const QHash<QString, QString> disk = readFile(filePath, nullptr, &ok);
-    if (!ok)
-        return;
-    QHash<QString, QString> updated;
-    updated.reserve(disk.size());
-    for (auto it = disk.cbegin(); it != disk.cend(); ++it)
-        if (!matches(it.key()))
-            updated.insert(it.key(), it.value());
-
-    if (updated != disk) {
-        if (!writeFile(filePath, updated))
-            return;
-    }
-
-    const QHash<QString, QString> previous = std::move(m_labels);
-    m_labels = std::move(updated);
-    m_loadedPath = filePath;
-    m_loaded = true;
-    watchStorage(filePath);
-
-    const QStringList affected = diffPaths(previous, m_labels);
-    if (!affected.isEmpty())
-        emit changed(affected);
+    QList<Change> changes;
+    changes.reserve(paths.size());
+    for (const QString &path : paths)
+        changes.append({Change::Remove, path, {}});
+    applyChanges(changes);
 }

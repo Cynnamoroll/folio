@@ -44,6 +44,21 @@ public:
     bool setLabel(const QStringList &paths, const QString &label);
     bool clearLabel(const QStringList &paths) { return setLabel(paths, {}); }
 
+    struct Change {
+        enum Kind { Rename, Remove, Set };
+        Kind kind;
+        QString path;
+        QString target;
+        // For Remove: optional out-parameter receiving `path`'s pre-removal label
+        // once the batch is committed.
+        QString *captured = nullptr;
+    };
+
+    // Applies Rename / Remove / Set changes in exact execution order under a
+    // single lock, disk read, disk write, and changed() emission. Returns false
+    // if a Set label is invalid or reading/locking/writing storage fails.
+    bool applyChanges(const QList<Change> &changes);
+
     // Moves labels from `from` (and any descendants under `from/`) to `to`.
     void renamed(const QString &from, const QString &to);
     void renamed(const QList<QPair<QString, QString>> &moves);
