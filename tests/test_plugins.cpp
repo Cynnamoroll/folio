@@ -2175,6 +2175,47 @@ private slots:
         QVERIFY(!Scripts::run(dir.filePath("missing.sh"), {fileA}, workDir, &error));
         QVERIFY(!error.isEmpty());
     }
+
+    void scriptsFallbackToShellOnlyForShebanglessTextScripts()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString workDir = dir.filePath("work");
+        const QString scriptsDir = dir.filePath("scripts");
+        QVERIFY(QDir().mkpath(workDir) && QDir().mkpath(scriptsDir));
+        const QString fileA = workDir + "/hello world.txt";
+        write(fileA, "a");
+
+        // An executable text script without a #! line is discovered and runs via /bin/sh.
+        const QString outNoShebang = dir.filePath("no_shebang.out");
+        const QString noShebang = scriptsDir + "/no_shebang.sh";
+        write(noShebang,
+              "out='" + outNoShebang.toUtf8() + "'\n"
+              "printf 'ARGC=%s|ARG1=%s|PATHS=%s' \"$#\" \"$1\" \"$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS\" > \"$out.tmp\""
+              " && mv \"$out.tmp\" \"$out\"\n");
+        QVERIFY(QFile::setPermissions(noShebang, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        const QList<Scripts::Entry> found = Scripts::discover({scriptsDir});
+        QCOMPARE(found.size(), 1);
+        QCOMPARE(found[0].path, noShebang);
+
+        QString error;
+        QVERIFY2(Scripts::run(found[0].path, {fileA}, workDir, &error), qPrintable(error));
+        QVERIFY(error.isEmpty());
+        QTRY_VERIFY(QFile::exists(outNoShebang));
+        QCOMPARE(QString::fromUtf8(contents(outNoShebang)),
+                 QStringLiteral("ARGC=1|ARG1=hello world.txt|PATHS=") + fileA + "\n");
+
+        // An invalid/foreign ELF binary fails with an error and does not fall back to /bin/sh.
+        const QString elfMarker = dir.filePath("elf_ran");
+        const QString badElf = scriptsDir + "/bad_elf";
+        write(badElf, QByteArray("\x7f" "ELF\n: > '") + elfMarker.toUtf8() + "'\n");
+        QVERIFY(QFile::setPermissions(badElf, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        error.clear();
+        QVERIFY(!Scripts::run(badElf, {fileA}, workDir, &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(!QFile::exists(elfMarker));
+    }
 };
 
 QTEST_MAIN(PluginsTests)

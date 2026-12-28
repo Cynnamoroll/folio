@@ -11,6 +11,8 @@
 #include <QStandardPaths>
 #include <QUrl>
 #include <algorithm>
+#include <cerrno>
+#include <cstring>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -43,6 +45,16 @@ bool isExecutableFile(const QString &path) {
     if ((st.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) == 0)
         return false;
     return ::access(encoded.constData(), X_OK) == 0;
+}
+
+bool isShebanglessTextScript(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray head = file.read(512);
+    if (file.error() != QFileDevice::NoError)
+        return false;
+    return !head.startsWith("#!") && !head.startsWith("\x7f" "ELF") && !head.contains('\0');
 }
 
 void insertScript(Node &root, const QStringList &dirParts, const QString &fileName, const QString &fullPath) {
@@ -254,13 +266,23 @@ bool Scripts::run(const QString &scriptPath, const QStringList &paths, const QSt
         return false;
     }
 
+    QStringList args = scriptArguments(localPaths, workingDir);
     QProcess process;
     process.setProgram(scriptPath);
-    process.setArguments(scriptArguments(localPaths, workingDir));
+    process.setArguments(args);
     process.setWorkingDirectory(workingDir);
     process.setProcessEnvironment(environment(localPaths, workingDir));
     process.setStandardInputFile(QProcess::nullDevice());
     if (!process.startDetached()) {
+        const QString enoexec = QString::fromLocal8Bit(std::strerror(ENOEXEC));
+        if (!enoexec.isEmpty() && process.errorString().contains(enoexec)
+            && isShebanglessTextScript(scriptPath)) {
+            args.prepend(scriptPath);
+            process.setProgram(QStringLiteral("/bin/sh"));
+            process.setArguments(args);
+            if (process.startDetached())
+                return true;
+        }
         if (error)
             *error = tr("%1 couldn't be started: %2").arg(display, process.errorString());
         return false;
