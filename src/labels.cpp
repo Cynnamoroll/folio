@@ -94,19 +94,28 @@ QString Labels::normalizePath(const QString &path) {
     return QDir::cleanPath(path);
 }
 
-QHash<QString, QString> Labels::readFile(const QString &filePath, bool *existed) {
+QHash<QString, QString> Labels::readFile(const QString &filePath, bool *existed, bool *ok) {
     if (existed)
         *existed = false;
+    if (ok)
+        *ok = true;
     QFile file(filePath);
     if (!file.exists())
         return {};
     if (existed)
         *existed = true;
-    if (!file.open(QIODevice::ReadOnly))
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (ok)
+            *ok = false;
         return {};
-    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-    if (!doc.isObject())
+    }
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (ok)
+            *ok = false;
         return {};
+    }
     const QJsonObject obj = doc.object();
     QHash<QString, QString> result;
     result.reserve(obj.size());
@@ -150,12 +159,16 @@ void Labels::watchStorage(const QString &filePath) {
 
 void Labels::loadFrom(const QString &filePath, bool notify) {
     m_debounce.stop();
-    const QHash<QString, QString> previous = m_labels;
     const bool switched = m_loaded && m_loadedPath != filePath;
+    bool ok = false;
+    QHash<QString, QString> loaded = readFile(filePath, nullptr, &ok);
     m_loadedPath = filePath;
     m_loaded = true;
-    m_labels = readFile(filePath);
     watchStorage(filePath);
+    if (!ok && !switched)
+        return;
+    const QHash<QString, QString> previous = std::move(m_labels);
+    m_labels = std::move(loaded);
     if (!notify)
         return;
     if (switched) {
@@ -238,7 +251,10 @@ bool Labels::setLabel(const QStringList &paths, const QString &label) {
         return false;
 
     bool existed = false;
-    QHash<QString, QString> disk = readFile(filePath, &existed);
+    bool ok = false;
+    QHash<QString, QString> disk = readFile(filePath, &existed, &ok);
+    if (!ok)
+        return false;
     QHash<QString, QString> merged = disk;
     for (const QString &p : std::as_const(cleanPaths)) {
         if (label.isEmpty())
@@ -265,23 +281,45 @@ bool Labels::setLabel(const QStringList &paths, const QString &label) {
 }
 
 void Labels::renamed(const QString &from, const QString &to) {
-    const QString before = normalizePath(from);
-    const QString after = normalizePath(to);
-    if (before.isEmpty() || after.isEmpty() || before == after)
+    renamed(QList<QPair<QString, QString>>{{from, to}});
+}
+
+void Labels::renamed(const QList<QPair<QString, QString>> &moves) {
+    struct Move {
+        QString before;
+        QString after;
+        QString beforePrefix;
+        QString afterPrefix;
+    };
+    QList<Move> normalized;
+    normalized.reserve(moves.size());
+    for (const auto &[from, to] : moves) {
+        const QString before = normalizePath(from);
+        const QString after = normalizePath(to);
+        if (before.isEmpty() || after.isEmpty() || before == after)
+            continue;
+        normalized.append({
+            before,
+            after,
+            before.endsWith(QLatin1Char('/')) ? before : before + QLatin1Char('/'),
+            after.endsWith(QLatin1Char('/')) ? after : after + QLatin1Char('/'),
+        });
+    }
+    if (normalized.isEmpty())
         return;
     ensureLoaded();
-    const QString beforePrefix = before.endsWith(QLatin1Char('/')) ? before : before + QLatin1Char('/');
-    const QString afterPrefix = after.endsWith(QLatin1Char('/')) ? after : after + QLatin1Char('/');
 
-    auto touches = [&](const QHash<QString, QString> &map) {
-        for (auto it = map.cbegin(); it != map.cend(); ++it) {
-            const QString &k = it.key();
-            if (k == before || k.startsWith(beforePrefix) || k == after || k.startsWith(afterPrefix))
-                return true;
+    bool touched = false;
+    for (auto it = m_labels.cbegin(); it != m_labels.cend() && !touched; ++it) {
+        const QString &k = it.key();
+        for (const Move &m : std::as_const(normalized)) {
+            if (k == m.before || k.startsWith(m.beforePrefix) || k == m.after || k.startsWith(m.afterPrefix)) {
+                touched = true;
+                break;
+            }
         }
-        return false;
-    };
-    if (!touches(m_labels))
+    }
+    if (!touched)
         return;
 
     const QString filePath = storageFile();
@@ -291,19 +329,29 @@ void Labels::renamed(const QString &from, const QString &to) {
     if (!lock.lock())
         return;
 
-    const QHash<QString, QString> disk = readFile(filePath);
-    QHash<QString, QString> updated;
-    updated.reserve(disk.size());
-    for (auto it = disk.cbegin(); it != disk.cend(); ++it) {
-        const QString &k = it.key();
-        if (k == before)
-            updated.insert(after, it.value());
-        else if (k.startsWith(beforePrefix))
-            updated.insert(afterPrefix + k.mid(beforePrefix.size()), it.value());
-        else if (k == after || k.startsWith(afterPrefix))
-            continue;
-        else
-            updated.insert(k, it.value());
+    bool ok = false;
+    const QHash<QString, QString> disk = readFile(filePath, nullptr, &ok);
+    if (!ok)
+        return;
+
+    QHash<QString, QString> updated = disk;
+    for (const Move &m : std::as_const(normalized)) {
+        if (updated.isEmpty())
+            break;
+        QHash<QString, QString> next;
+        next.reserve(updated.size());
+        for (auto it = updated.cbegin(); it != updated.cend(); ++it) {
+            const QString &k = it.key();
+            if (k == m.before)
+                next.insert(m.after, it.value());
+            else if (k.startsWith(m.beforePrefix))
+                next.insert(m.afterPrefix + k.mid(m.beforePrefix.size()), it.value());
+            else if (k == m.after || k.startsWith(m.afterPrefix))
+                continue;
+            else
+                next.insert(k, it.value());
+        }
+        updated = std::move(next);
     }
 
     if (updated != disk) {
@@ -365,7 +413,10 @@ void Labels::removed(const QStringList &paths) {
     if (!lock.lock())
         return;
 
-    const QHash<QString, QString> disk = readFile(filePath);
+    bool ok = false;
+    const QHash<QString, QString> disk = readFile(filePath, nullptr, &ok);
+    if (!ok)
+        return;
     QHash<QString, QString> updated;
     updated.reserve(disk.size());
     for (auto it = disk.cbegin(); it != disk.cend(); ++it)

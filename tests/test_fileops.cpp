@@ -6238,9 +6238,11 @@ private slots:
         QCOMPARE(b.folder()->data(b.folder()->index(rowB), FolderModel::LabelColorRole).toString(), QString("yellow"));
         QVERIFY(changedB.count() >= 1);
 
+        changedB.clear();
         write(store, "{not valid json");
         Labels::instance()->reload();
-        QCOMPARE(a.labelFor(alpha), QString());
+        QCOMPARE(a.labelFor(alpha), QString("yellow"));
+        QCOMPARE(changedB.count(), 0);
     }
 
     void labelsFollowRenameMoveTrashRestoreAndDelete()
@@ -6372,6 +6374,101 @@ private slots:
         QVERIFY(QFileInfo::exists(dstFile));
         QCOMPARE(Labels::instance()->labelFor(srcBox), QString());
         QCOMPARE(Labels::instance()->labelFor(dstFile), QString("green"));
+    }
+
+    void labelsMalformedStorageLeavesFileAndMemoryIntact()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString alpha = dir.filePath("alpha.txt");
+        const QString beta = dir.filePath("beta.txt");
+        const QString moved = dir.filePath("moved.txt");
+        QVERIFY(Labels::instance()->setLabel({alpha}, "red"));
+
+        const QString store = Labels::storageFile();
+        const QByteArray corrupt = "{not valid json";
+        write(store, corrupt);
+
+        QSignalSpy changed(Labels::instance(), &Labels::changed);
+        QVERIFY(!Labels::instance()->setLabel({beta}, "blue"));
+        Labels::instance()->renamed(alpha, moved);
+        Labels::instance()->removed({alpha});
+        Labels::instance()->reload();
+
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(Labels::instance()->labelFor(alpha), QString("red"));
+        QCOMPARE(Labels::instance()->labelFor(beta), QString());
+        QCOMPARE(Labels::instance()->labelFor(moved), QString());
+        QFile file(store);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), corrupt);
+    }
+
+    void labelsUnreadableStoragePreservesFile()
+    {
+        if (::geteuid() == 0)
+            QSKIP("root ignores file read permissions");
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString alpha = dir.filePath("alpha.txt");
+        const QString beta = dir.filePath("beta.txt");
+        QVERIFY(Labels::instance()->setLabel({alpha}, "red"));
+
+        const QString store = Labels::storageFile();
+        QFile beforeFile(store);
+        QVERIFY(beforeFile.open(QIODevice::ReadOnly));
+        const QByteArray original = beforeFile.readAll();
+        beforeFile.close();
+
+        const QByteArray encoded = QFile::encodeName(store);
+        QCOMPARE(::chmod(encoded.constData(), 0200), 0);
+        const auto restore = qScopeGuard([encoded] { ::chmod(encoded.constData(), 0600); });
+
+        QVERIFY(!Labels::instance()->setLabel({beta}, "blue"));
+        QCOMPARE(Labels::instance()->labelFor(alpha), QString("red"));
+        QCOMPARE(Labels::instance()->labelFor(beta), QString());
+
+        QCOMPARE(::chmod(encoded.constData(), 0600), 0);
+        QFile afterFile(store);
+        QVERIFY(afterFile.open(QIODevice::ReadOnly));
+        QCOMPARE(afterFile.readAll(), original);
+    }
+
+    void labelsBatchedRenamedUpdatesMultiplePathsOnce()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString folderA = dir.filePath("a");
+        const QString folderB = dir.filePath("b");
+        const QString childA = dir.filePath("a/child.txt");
+        const QString childB = dir.filePath("b/child.txt");
+        const QString file1 = dir.filePath("one.txt");
+        const QString file2 = dir.filePath("two.txt");
+        const QString untouched = dir.filePath("stay.txt");
+
+        QVERIFY(Labels::instance()->setLabel({folderA}, "blue"));
+        QVERIFY(Labels::instance()->setLabel({childA}, "red"));
+        QVERIFY(Labels::instance()->setLabel({file1}, "green"));
+        QVERIFY(Labels::instance()->setLabel({untouched}, "purple"));
+
+        QSignalSpy changed(Labels::instance(), &Labels::changed);
+        Labels::instance()->renamed({
+            {folderA, folderB},
+            {file1, file2},
+        });
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(Labels::instance()->labelFor(folderA), QString());
+        QCOMPARE(Labels::instance()->labelFor(childA), QString());
+        QCOMPARE(Labels::instance()->labelFor(folderB), QString("blue"));
+        QCOMPARE(Labels::instance()->labelFor(childB), QString("red"));
+        QCOMPARE(Labels::instance()->labelFor(file1), QString());
+        QCOMPARE(Labels::instance()->labelFor(file2), QString("green"));
+        QCOMPARE(Labels::instance()->labelFor(untouched), QString("purple"));
+
+        changed.clear();
+        Labels::instance()->renamed({{dir.filePath("unlabeled1"), dir.filePath("unlabeled2")}});
+        QCOMPARE(changed.count(), 0);
     }
 };
 

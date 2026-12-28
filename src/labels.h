@@ -2,7 +2,9 @@
 
 #include <QFileSystemWatcher>
 #include <QHash>
+#include <QList>
 #include <QObject>
+#include <QPair>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -44,6 +46,7 @@ public:
 
     // Moves labels from `from` (and any descendants under `from/`) to `to`.
     void renamed(const QString &from, const QString &to);
+    void renamed(const QList<QPair<QString, QString>> &moves);
     // Removes labels for each path in `paths` (and any descendants under `p/`).
     void removed(const QStringList &paths);
 
@@ -60,7 +63,7 @@ private:
     void ensureLoaded();
     void loadFrom(const QString &filePath, bool notify);
     void watchStorage(const QString &filePath);
-    static QHash<QString, QString> readFile(const QString &filePath, bool *existed = nullptr);
+    static QHash<QString, QString> readFile(const QString &filePath, bool *existed = nullptr, bool *ok = nullptr);
     static bool writeFile(const QString &filePath, const QHash<QString, QString> &labels);
     static QStringList diffPaths(const QHash<QString, QString> &before, const QHash<QString, QString> &after);
 

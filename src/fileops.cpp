@@ -1308,7 +1308,7 @@ struct Outcome {
     QString error;
     QStringList failures;
     QList<FileOps::Step> steps;
-    QList<std::pair<QString, QString>> labelMoves;
+    QList<QPair<QString, QString>> labelMoves;
     // Undoing, how many changes are left that weren't undone.
     qsizetype left = 0;
 };
@@ -1358,19 +1358,25 @@ void FileOps::startTransfer(const QStringList &paths, const QString &folder, Mod
                 QGuiApplication::clipboard()->clear();
             if (!result.steps.isEmpty()) {
                 QList<Step> steps = result.steps;
+                QList<QPair<QString, QString>> labelMoves;
+                QStringList removedFolders;
                 for (Step &step : steps) {
                     if (step.folder) {
                         if (step.gone) {
                             step.label = Labels::instance()->labelFor(step.path);
-                            Labels::instance()->removed({step.path});
+                            removedFolders << step.path;
                         }
                         continue;
                     }
                     if (step.trash && !step.other.isEmpty())
-                        Labels::instance()->renamed(step.path, step.other);
+                        labelMoves.append({step.path, step.other});
                     else if (!step.trash && !step.other.isEmpty() && step.other != step.path)
-                        Labels::instance()->renamed(step.other, step.path);
+                        labelMoves.append({step.other, step.path});
                 }
+                if (!labelMoves.isEmpty())
+                    Labels::instance()->renamed(labelMoves);
+                if (!removedFolders.isEmpty())
+                    Labels::instance()->removed(removedFolders);
                 remember({duplicating ? Duplicating : moving ? Moving : Copying, name, int(result.made.size()),
                           steps});
             }
@@ -1834,9 +1840,13 @@ void FileOps::trash(const QStringList &paths) {
     };
     auto done = [this, name = QFileInfo(paths.first()).fileName()](const Outcome &result, const Job &job) {
         if (!result.steps.isEmpty()) {
+            QList<QPair<QString, QString>> labelMoves;
+            labelMoves.reserve(result.steps.size());
             for (const Step &step : result.steps)
                 if (!step.other.isEmpty())
-                    Labels::instance()->renamed(step.path, step.other);
+                    labelMoves.append({step.path, step.other});
+            if (!labelMoves.isEmpty())
+                Labels::instance()->renamed(labelMoves);
             remember({Trashing, name, int(result.steps.size()), result.steps});
         }
         if (!result.failures.isEmpty())
@@ -2125,8 +2135,8 @@ void FileOps::restore(const QStringList &paths) {
             return result;
         },
         [this, count](const Outcome &result, const Job &job) {
-            for (const auto &[from, to] : result.labelMoves)
-                Labels::instance()->renamed(from, to);
+            if (!result.labelMoves.isEmpty())
+                Labels::instance()->renamed(result.labelMoves);
             if (!result.failures.isEmpty())
                 emit failed(result.failures.join(' '));
             else if (job.cancelled)
@@ -2563,18 +2573,20 @@ void FileOps::step(bool undoing) {
             }
             // A rename undone or redone moves the item back or on again;
             // each flipped step is now at `path`, from `other`.
-            for (const auto &[from, to] : result.labelMoves)
-                Labels::instance()->renamed(from, to);
+            if (!result.labelMoves.isEmpty())
+                Labels::instance()->renamed(result.labelMoves);
+            QStringList removedFolders;
             for (Step &step : flipped) {
-                if (!step.folder)
-                    continue;
-                if (step.gone) {
+                if (step.folder && step.gone) {
                     step.label = Labels::instance()->labelFor(step.path);
-                    Labels::instance()->removed({step.path});
-                } else if (!step.label.isEmpty()) {
-                    Labels::instance()->setLabel({step.path}, step.label);
+                    removedFolders << step.path;
                 }
             }
+            if (!removedFolders.isEmpty())
+                Labels::instance()->removed(removedFolders);
+            for (const Step &step : std::as_const(flipped))
+                if (step.folder && !step.gone && !step.label.isEmpty())
+                    Labels::instance()->setLabel({step.path}, step.label);
             if (!flipped.isEmpty())
                 keep(undoing ? s_redo : s_undo, Change{change.kind, change.name, change.count, flipped});
             tellEveryone();
