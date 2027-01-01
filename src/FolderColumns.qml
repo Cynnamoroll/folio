@@ -300,7 +300,7 @@ FocusScope {
             <= Math.max(Qt.styleHints.mouseDoubleClickDistance, 1)
     }
     function resumeDoubleClick(modifiers, scenePos) {
-        if (modifiers !== Qt.NoModifier || !lastPickedPath)
+        if (modifiers !== Qt.NoModifier || !lastPickedPath || !scenePos)
             return false
         const withinTime = Date.now() - lastPickedAt <= Qt.styleHints.mouseDoubleClickInterval
         if (!withinTime || !nearLastPick(scenePos))
@@ -324,6 +324,10 @@ FocusScope {
         }
         here.forceActiveFocus()
         backend.showItem(path)
+        if (!scenePos) {
+            lastPickedPath = ""
+            return
+        }
         lastPickedPath = path
         lastPickedAt = Date.now()
         lastPickedPos = scenePos
@@ -344,9 +348,9 @@ FocusScope {
             pendingBand = null
     }
     function focusFolder(folder, modifiers, scenePos) {
-        if (scenePos && selecting.ignoreRecentSingleOpen(scenePos, modifiers))
+        if (selecting.ignoreRecentSingleOpen(scenePos, modifiers))
             return
-        if (scenePos && resumeDoubleClick(modifiers, scenePos))
+        if (resumeDoubleClick(modifiers, scenePos))
             return
         if (!folder)
             return
